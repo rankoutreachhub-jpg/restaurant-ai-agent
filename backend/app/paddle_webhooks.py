@@ -66,6 +66,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from . import config, models
+from .account_provisioning import queue_activation_for_restaurant
 from .paddle_checkout_tokens import verify_checkout_token
 from .plans import PlanCode
 
@@ -366,6 +367,22 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         # subscription status) is itself evidence of successful payment.
         subscription.status = "active"
 
+    # Jantar AI Phase 1 (self-service signup): a "pending" subscription is
+    # only activated by an event whose VERIFIED price id maps to a known
+    # plan. The plan the customer picked at signup is display-only and is
+    # never payment evidence; an event with no mappable price leaves the
+    # signup pending (recorded below) until one that does arrives.
+    activation_blocked_unmapped_price = (
+        old_status == "pending" and subscription.status in ("active", "trialing") and plan_code is None
+    )
+    if activation_blocked_unmapped_price:
+        subscription.status = "pending"
+    activation_queued_for = None
+    if old_status == "pending" and subscription.status in ("active", "trialing"):
+        # Queued in THIS transaction, so a committed activation can never
+        # exist without its activation email being durably queued.
+        activation_queued_for = queue_activation_for_restaurant(db, restaurant_id)
+
     subscription.billing_provider = "paddle"
     if data.get("customer_id"):
         subscription.provider_customer_id = data["customer_id"]
@@ -407,6 +424,17 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         ))
         logger.warning("Paddle webhook has unmapped status=%s (event_id=%s) -- status left unchanged", paddle_status, event_id)
 
+    if activation_blocked_unmapped_price:
+        db.add(models.SubscriptionEvent(
+            restaurant_id=restaurant_id,
+            event_type="paddle_pending_activation_blocked_unmapped_price",
+            payload=json.dumps({"event_id": event_id, "price_id": price_id}),
+        ))
+        logger.warning(
+            "Pending signup NOT activated: event has no mappable price id (event_id=%s restaurant_id=%s)",
+            event_id, restaurant_id,
+        )
+
     db.add(models.PaddleWebhookEvent(
         event_id=event_id, event_type=event_type, occurred_at=occurred_at,
         provider_subscription_id=provider_subscription_id,
@@ -419,4 +447,11 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         "Paddle webhook applied (event_id=%s event_type=%s restaurant_id=%s plan_code=%s status=%s)",
         event_id, event_type, restaurant_id, subscription.plan_code, subscription.status,
     )
-    return {"outcome": "applied", "event_type": event_type, "restaurant_id": restaurant_id}
+    return {
+        "outcome": "applied",
+        "event_type": event_type,
+        "restaurant_id": restaurant_id,
+        "old_status": old_status,
+        "new_status": subscription.status,
+        "activation_queued_for": activation_queued_for,
+    }

@@ -9,9 +9,10 @@ from datetime import date as date_type, datetime, time as time_type
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
 from .plans import PlanCode
+from .roles import RestaurantRole
 from .subscriptions import SubscriptionStatus
 
 
@@ -261,6 +262,19 @@ class RestaurantCreate(BaseModel):
 class AdminUserCreate(BaseModel):
     label: str = Field(..., min_length=1, max_length=200)
     restaurant_ids: List[int] = Field(..., min_length=1)
+    # Phase 1 RBAC: the role granted at every listed restaurant. Only the
+    # platform superadmin can call this endpoint, so only they can
+    # assign roles. Defaults to "owner" (the pre-Phase-1 behaviour).
+    role: RestaurantRole = "owner"
+
+
+class RestaurantAccessOut(BaseModel):
+    restaurant_id: int
+    role: str
+
+
+class RestaurantAccessGrant(BaseModel):
+    role: RestaurantRole
 
 
 class AdminUserOut(BaseModel):
@@ -269,6 +283,8 @@ class AdminUserOut(BaseModel):
     is_active: bool
     created_at: datetime
     restaurant_ids: List[int]
+    email: Optional[str] = None
+    restaurant_access: List[RestaurantAccessOut] = []
 
     model_config = {"from_attributes": True}
 
@@ -289,9 +305,27 @@ class AdminUserUpdate(BaseModel):
 
 class AdminMeOut(BaseModel):
     is_superadmin: bool
-    # None means "every restaurant" (superadmin). For a scoped admin,
-    # the exact set require_restaurant_access already enforces.
+    # None means "every restaurant" (superadmin, or support admin with
+    # read-only access). For a scoped admin, the exact set
+    # require_restaurant_access already enforces.
     restaurant_ids: Optional[List[int]] = None
+    # Phase 1 additions (additive; existing clients ignore them).
+    restaurant_access: List[RestaurantAccessOut] = []
+    platform_role: Optional[str] = None
+    auth_method: Optional[str] = None
+    email: Optional[str] = None
+
+
+class AuditEventOut(BaseModel):
+    id: int
+    action: str
+    actor_type: str
+    actor_admin_user_id: Optional[int] = None
+    restaurant_id: Optional[int] = None
+    details: Optional[str] = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class RestaurantOut(BaseModel):
@@ -617,3 +651,131 @@ class RestaurantOnboardingStatusOut(BaseModel):
     checks: List[OnboardingCheckOut]
 
     model_config = {"from_attributes": True}
+
+# --- Phase 1: self-service signup, activation, login ---
+# Every token field is a body field (never a query parameter), so a token
+# never appears in a URL, a request line, or an access log.
+
+TokenStr = Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class SignupCreate(BaseModel):
+    restaurant_name: str = Field(..., min_length=1, max_length=200)
+    owner_email: EmailStr
+    plan_code: PlanCode
+    phone: Optional[str] = Field(default=None, max_length=50)
+    address: Optional[str] = Field(default=None, max_length=300)
+
+
+class GenericMessageOut(BaseModel):
+    message: str
+
+
+class TokenSubmit(BaseModel):
+    token: TokenStr
+
+
+class EmailOnlyRequest(BaseModel):
+    email: EmailStr
+
+
+class PlanOptionOut(BaseModel):
+    plan_code: PlanCode
+    display_name: str
+    monthly_price_usd: int
+
+
+class VerifyEmailConfirmOut(BaseModel):
+    restaurant_id: int
+    restaurant_name: str
+    selected_plan_code: str
+    plans: List[PlanOptionOut]
+    # Authorizes only POST /signup/{restaurant_id}/start-checkout for this
+    # one pending restaurant, for 24 hours. Kept by the page in memory /
+    # sessionStorage — never in a URL.
+    continuation_token: str
+
+
+class TokenValidityOut(BaseModel):
+    valid: bool
+
+
+class StartCheckoutRequest(BaseModel):
+    continuation_token: TokenStr
+    plan_code: PlanCode
+
+
+class StartCheckoutOut(BaseModel):
+    checkout_token: str
+    price_id: str
+    plan_code: PlanCode
+    customer_email: str
+
+
+class ActivationPreviewOut(BaseModel):
+    restaurant_name: str
+    email: str
+    # True when this email already has a Jantar AI login: activation then
+    # requires that account's EXISTING password and links the new
+    # restaurant to it, instead of creating a second account.
+    existing_account: bool
+
+
+class ActivateRequest(BaseModel):
+    token: TokenStr
+    password: str = Field(..., min_length=1, max_length=1024)
+    password_confirm: Optional[str] = Field(default=None, max_length=1024)
+
+
+class AuthSessionOut(BaseModel):
+    # Returned in the body because the __Host-csrf_token cookie is
+    # host-only to the API host — page JavaScript on the frontend's own
+    # origin cannot read it. Only an allowed origin can read this body
+    # (credentialed CORS, app/auth_cors.py).
+    csrf_token: str
+    restaurant_ids: List[int]
+    restaurant_access: List[RestaurantAccessOut]
+    platform_role: Optional[str] = None
+
+
+class ActivateOut(AuthSessionOut):
+    restaurant_id: int
+    linked_existing_account: bool
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
+class PasswordResetConfirm(BaseModel):
+    token: TokenStr
+    new_password: str = Field(..., min_length=1, max_length=1024)
+
+
+class CsrfTokenOut(BaseModel):
+    csrf_token: str
+
+
+class PendingSignupAdminOut(BaseModel):
+    id: int
+    restaurant_id: int
+    owner_email: str
+    email_verified_at: Optional[datetime] = None
+    activated_at: Optional[datetime] = None
+    activation_status: str
+    activation_attempts: int
+    activation_outcome_uncertain: bool
+    activation_last_error: Optional[str] = None
+    activation_queued_at: Optional[datetime] = None
+    activation_first_attempted_at: Optional[datetime] = None
+    activation_last_attempted_at: Optional[datetime] = None
+    next_attempt_at: Optional[datetime] = None
+    activation_expires_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ActivationResendOut(BaseModel):
+    outcome: str

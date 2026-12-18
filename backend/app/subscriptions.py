@@ -32,9 +32,24 @@ from .plans import DEFAULT_PLAN_CODE
 SUBSCRIPTION_STATUSES: tuple[str, ...] = ("trialing", "active", "past_due", "canceled")
 SubscriptionStatus = Literal["trialing", "active", "past_due", "canceled"]
 
+# Jantar AI Phase 1: a self-service signup's subscription before any
+# verified payment. Deliberately NOT part of SubscriptionStatus above —
+# that Literal is the set a superadmin may set by hand (schemas.
+# SubscriptionAdminUpdate), and "pending" must only ever arise from the
+# signup flow and only ever leave it via a verified Paddle webhook. Not
+# in app/subscription_enforcement.py's ACTIVE_SERVICE_STATUSES, so a
+# pending restaurant is blocked from every paid AI service by the
+# existing enforcement with no change there.
+PENDING_STATUS = "pending"
+
 
 def create_subscription_for_restaurant(
-    db: Session, restaurant: models.Restaurant, *, commit: bool = True
+    db: Session,
+    restaurant: models.Restaurant,
+    *,
+    commit: bool = True,
+    status: str = "active",
+    plan_code: str = DEFAULT_PLAN_CODE,
 ) -> models.Subscription:
     """
     Creates the one Subscription row a restaurant must have. Callers
@@ -44,11 +59,16 @@ def create_subscription_for_restaurant(
     backstop if that assumption is ever wrong, turning a would-be
     duplicate into a clear IntegrityError rather than a silent
     second row.
+
+    `status`/`plan_code` default to the pre-Phase-1 behaviour; only the
+    self-service signup flow passes status="pending" (with the plan the
+    customer selected, which is display-only until a verified Paddle
+    webhook sets the authoritative plan from the paid price id).
     """
     subscription = models.Subscription(
         restaurant_id=restaurant.id,
-        plan_code=DEFAULT_PLAN_CODE,
-        status="active",
+        plan_code=plan_code,
+        status=status,
         billing_provider=None,
         provider_customer_id=None,
         provider_subscription_id=None,

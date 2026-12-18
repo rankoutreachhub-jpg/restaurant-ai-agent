@@ -332,6 +332,7 @@
     <input type="password" id="login-key" placeholder="X-Admin-API-Key" aria-label="Admin API key" autocomplete="off">
     <button id="login-btn">Sign in</button>
     <div id="login-error"></div>
+    <p style="margin-top:14px;font-size:13.5px">Restaurant owner? <a href="login.html">Sign in with your email</a></p>
     <div id="login-footer"><a href="privacy-policy.html">Privacy Policy</a> &middot; <a href="terms-of-service.html">Terms of Service</a></div>
   </div>
 </div>
@@ -374,6 +375,7 @@
 </div>
 
 <script src="/api/paddle-config.js"></script>
+<script src="js/jantar-api.js"></script>
 <script>
 "use strict";
 
@@ -399,6 +401,16 @@ if (window.Paddle && PADDLE_CLIENT_TOKEN) {
 // paths won't reach the backend — the origin has to be spelled out.
 const API_BASE = "https://restaurant-ai-agent-production-834f.up.railway.app";
 
+// Phase 1: owners who signed in with email + password (login.html /
+// activate.html) use a revocable session cookie instead of an API key.
+// That cookie belongs to the account API host (window.JantarApi.base —
+// https://api.jantarai.com in production), so in session mode every
+// authenticated call goes there, with credentials and, for writes, the
+// X-CSRF-Token header. API-key sign-in below is completely unchanged.
+let apiBase = API_BASE;
+let sessionMode = false;
+const SAFE_METHODS = ["GET", "HEAD", "OPTIONS"];
+
 let adminKey = null;
 let identity = null;       // { is_superadmin, restaurant_ids }
 let restaurants = [];      // superadmin: full list from /admin/platform/restaurants
@@ -412,15 +424,35 @@ function escapeHtml(value) {
   return div.innerHTML;
 }
 
-async function api(path, options = {}) {
+async function api(path, options = {}, csrfRetried = false) {
   const headers = Object.assign({}, options.headers || {});
-  headers["X-Admin-API-Key"] = adminKey;
+  const extra = {};
+  const isWrite = !SAFE_METHODS.includes((options.method || "GET").toUpperCase());
+  if (sessionMode) {
+    extra.credentials = "include";
+    if (isWrite) {
+      if (!window.JantarApi.getCsrf()) await window.JantarApi.refreshCsrf();
+      headers["X-CSRF-Token"] = window.JantarApi.getCsrf();
+    }
+  } else {
+    headers["X-Admin-API-Key"] = adminKey;
+  }
   if (options.body !== undefined && !(options.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
   }
-  const response = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
+  const response = await fetch(apiBase + path, Object.assign({}, options, extra, { headers }));
+  // The CSRF cookie is rotated whenever this owner signs in again (e.g.
+  // in another tab), which makes this page's in-memory copy stale.
+  // Re-fetch the current value from the API once and retry the write.
+  if (sessionMode && isWrite && !csrfRetried && response.status === 403) {
+    const body = await response.clone().json().catch(() => null);
+    if (body && body.detail === "CSRF validation failed.") {
+      await window.JantarApi.refreshCsrf();
+      return api(path, options, true);
+    }
+  }
   if (response.status === 401) {
-    signOut("Your admin key was rejected. Please sign in again.");
+    signOut(sessionMode ? "Your session has ended. Please sign in again." : "Your admin key was rejected. Please sign in again.");
     throw new Error("unauthorized");
   }
   return response;
@@ -458,6 +490,17 @@ function sanitizeAdminKey(value) {
 }
 
 function signOut(message) {
+  if (sessionMode) {
+    // Revoke the session SERVER-SIDE (not just client-side cookie
+    // clearing). Fire-and-forget: the UI resets either way.
+    fetch(apiBase + "/auth/logout", {
+      method: "POST", credentials: "include",
+      headers: { "X-CSRF-Token": window.JantarApi.getCsrf() },
+    }).catch(() => {});
+    window.JantarApi.setCsrf("");
+    sessionMode = false;
+    apiBase = API_BASE;
+  }
   adminKey = null;
   identity = null;
   restaurants = [];
@@ -501,10 +544,12 @@ async function trySignIn(key) {
 async function enterApp() {
   document.getElementById("login-view").style.display = "none";
   document.getElementById("app-view").style.display = "block";
-  document.getElementById("role-badge").textContent = identity.is_superadmin ? "Superadmin" : "Restaurant Admin";
+  const isSupport = identity.platform_role === "support_admin";
+  document.getElementById("role-badge").textContent = identity.is_superadmin
+    ? "Superadmin" : (isSupport ? "Support (read-only)" : "Restaurant Admin");
   document.getElementById("platform-tab-btn").hidden = !identity.is_superadmin;
 
-  if (identity.is_superadmin) {
+  if (identity.is_superadmin || isSupport) {
     const response = await api("/admin/platform/restaurants");
     restaurants = response.ok ? await response.json() : [];
   } else {
@@ -1573,11 +1618,36 @@ async function updateRestaurantSubscription(restaurantId) {
 // Boot
 // ---------------------------------------------------------------
 
+// Phase 1: with no saved API key, check for an existing email/password
+// session. A failure (not signed in, API host unreachable) simply leaves
+// the sign-in screen showing — it never signs anything out.
+async function tryResumeSession() {
+  if (!window.JantarApi) return;
+  let response;
+  try {
+    response = await fetch(window.JantarApi.base + "/admin/me", { credentials: "include" });
+  } catch (e) {
+    return;
+  }
+  if (!response.ok || adminKey) return;
+  const me = await response.json();
+  if (me.auth_method !== "session") return;
+  // The CSRF token lives only in page memory, so a freshly loaded page
+  // always fetches it — it can never read the API host's cookie itself.
+  await window.JantarApi.refreshCsrf();
+  identity = me;
+  sessionMode = true;
+  apiBase = window.JantarApi.base;
+  await enterApp();
+}
+
 (async function boot() {
   const savedKey = localStorage.getItem("adminApiKey");
   if (savedKey) {
     const result = await trySignIn(savedKey);
     if (!result.ok) signOut("");
+  } else {
+    await tryResumeSession();
   }
 })();
 </script>
