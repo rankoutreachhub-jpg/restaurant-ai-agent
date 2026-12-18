@@ -19,6 +19,15 @@ Two admin identities exist:
      enforced by app/authz.require_restaurant_access — this module only
      answers "who is this", not "what may they touch".
 
+  3. Password-authenticated session (Phase 1) — the `__Host-session`
+     cookie issued by app/routers/auth_login.py / signup activation,
+     resolved against a revocable AdminSession row (app/sessions.py).
+     Consulted ONLY when no X-Admin-API-Key header is present, so every
+     existing API-key client behaves exactly as before. State-changing
+     requests on this path must also pass CSRF validation
+     (app/csrf.py). AdminUser.platform_role (super_admin/support_admin)
+     is honoured on this path only — never for an API key.
+
 Shared security properties, preserved from the original design:
   - every candidate key is compared with a constant-time comparison to
     avoid leaking information via response-timing side channels
@@ -42,7 +51,14 @@ from sqlalchemy.orm import Session
 
 from . import config, models
 from .admin_keys import split_key, verify_secret
+from .csrf import verify_csrf
 from .database import get_db
+from .roles import READ_ONLY_PERMISSIONS, SUPER_ADMIN, SUPPORT_ADMIN, role_has_permission
+from .sessions import SESSION_COOKIE_NAME, resolve_session
+
+AUTH_SUPERADMIN_KEY = "superadmin_key"
+AUTH_API_KEY = "api_key"
+AUTH_SESSION = "session"
 
 logger = logging.getLogger(__name__)
 
@@ -69,25 +85,56 @@ def _matches_configured_key(api_key: str) -> bool:
 class AdminIdentity:
     """Who is making this admin request. `allowed_restaurant_ids` is
     None for a superadmin (meaning "every restaurant"), otherwise the
-    concrete set of restaurant_ids this admin_user is scoped to."""
+    concrete set of restaurant_ids this admin_user is scoped to.
+
+    `restaurant_roles` holds (restaurant_id, role) pairs from the
+    caller's own AdminRestaurantAccess rows — always resolved server-side
+    from the database, never from anything the request supplies.
+    `platform_role` is only ever set for a session-authenticated user."""
 
     is_superadmin: bool
     admin_user_id: Optional[int] = None
     label: Optional[str] = None
     allowed_restaurant_ids: Optional[FrozenSet[int]] = None
+    restaurant_roles: tuple = ()
+    platform_role: Optional[str] = None
+    auth_method: str = AUTH_SUPERADMIN_KEY
+    session_db_id: Optional[int] = None
+
+    @property
+    def is_platform_support(self) -> bool:
+        return self.platform_role == SUPPORT_ADMIN
 
     def may_access(self, restaurant_id: int) -> bool:
-        return self.is_superadmin or (
+        return self.is_superadmin or self.is_platform_support or (
             self.allowed_restaurant_ids is not None
             and restaurant_id in self.allowed_restaurant_ids
         )
+
+    def role_for(self, restaurant_id: int) -> Optional[str]:
+        for rid, role in self.restaurant_roles:
+            if rid == restaurant_id:
+                return role
+        return None
+
+    def has_permission(self, restaurant_id: int, permission: str) -> bool:
+        if self.is_superadmin:
+            return True
+        if self.is_platform_support:
+            return permission in READ_ONLY_PERMISSIONS
+        role = self.role_for(restaurant_id)
+        return role is not None and role_has_permission(role, permission)
+
+
+def _restaurant_roles(admin_user: models.AdminUser) -> tuple:
+    return tuple(sorted((a.restaurant_id, a.role) for a in admin_user.restaurant_access))
 
 
 def _unauthorized() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Missing or invalid admin API key. Include a valid key in "
-               "the 'X-Admin-API-Key' header.",
+               "the 'X-Admin-API-Key' header, or sign in.",
         headers={"WWW-Authenticate": "X-Admin-API-Key"},
     )
 
@@ -120,7 +167,35 @@ def _resolve_scoped_admin(db: Session, api_key: str) -> Optional[AdminIdentity]:
         admin_user_id=admin_user.id,
         label=admin_user.label,
         allowed_restaurant_ids=allowed,
+        restaurant_roles=_restaurant_roles(admin_user),
+        auth_method=AUTH_API_KEY,
     )
+
+
+def _identity_for_session(session_row: models.AdminSession, admin_user: models.AdminUser) -> AdminIdentity:
+    platform_role = admin_user.platform_role if admin_user.platform_role in (SUPER_ADMIN, SUPPORT_ADMIN) else None
+    is_superadmin = platform_role == SUPER_ADMIN
+    return AdminIdentity(
+        is_superadmin=is_superadmin,
+        admin_user_id=admin_user.id,
+        label=admin_user.label,
+        allowed_restaurant_ids=None if is_superadmin else frozenset(
+            access.restaurant_id for access in admin_user.restaurant_access
+        ),
+        restaurant_roles=_restaurant_roles(admin_user),
+        platform_role=platform_role,
+        auth_method=AUTH_SESSION,
+        session_db_id=session_row.id,
+    )
+
+
+def resolve_session_identity(request: Request, db: Session) -> Optional[AdminIdentity]:
+    """The session-cookie half of get_current_admin, without CSRF or a
+    401 — for endpoints (logout) that must tolerate an absent session."""
+    resolved = resolve_session(db, request.cookies.get(SESSION_COOKIE_NAME))
+    if resolved is None:
+        return None
+    return _identity_for_session(*resolved)
 
 
 def get_current_admin(
@@ -129,16 +204,26 @@ def get_current_admin(
     db: Session = Depends(get_db),
 ) -> AdminIdentity:
     """FastAPI dependency: resolves and returns the calling admin's
-    identity, or raises 401 if no valid key (superadmin or scoped) was
-    supplied. Use this in place of the old verify_admin_key wherever a
-    handler needs to know *who* is calling, then pass the result to
-    app.authz.require_restaurant_access to check *what* they may touch."""
-    if api_key and _matches_configured_key(api_key):
-        return AdminIdentity(is_superadmin=True)
+    identity, or raises 401 if no valid credential was supplied. Use this
+    in place of the old verify_admin_key wherever a handler needs to know
+    *who* is calling, then pass the result to
+    app.authz.require_restaurant_access to check *what* they may touch.
 
-    scoped_identity = _resolve_scoped_admin(db, api_key) if api_key else None
-    if scoped_identity is not None:
-        return scoped_identity
+    An X-Admin-API-Key header, when present, is authoritative: a wrong
+    key is a 401 even if a valid session cookie is also present. Only
+    with no header is the session cookie consulted; state-changing
+    requests on that path additionally require a valid CSRF token (403)."""
+    if api_key:
+        if _matches_configured_key(api_key):
+            return AdminIdentity(is_superadmin=True, auth_method=AUTH_SUPERADMIN_KEY)
+        scoped_identity = _resolve_scoped_admin(db, api_key)
+        if scoped_identity is not None:
+            return scoped_identity
+    else:
+        session_identity = resolve_session_identity(request, db)
+        if session_identity is not None:
+            verify_csrf(request)
+            return session_identity
 
     # Log the fact of a rejected attempt (client + path) as a
     # security-relevant event — never the submitted key value itself.
@@ -173,3 +258,23 @@ def require_superadmin(
             detail="This operation requires the platform superadmin key.",
         )
     return current_admin
+
+
+def require_platform_access(
+    request: Request,
+    current_admin: AdminIdentity = Depends(get_current_admin),
+) -> AdminIdentity:
+    """Router-level guard for /admin/platform/*: a super admin may do
+    anything; a support admin may only use safe (read-only) methods;
+    every restaurant user — whatever their role — gets 403. Checking the
+    HTTP method here, once, means a newly added write route on the
+    platform router can never accidentally become reachable by a
+    support admin."""
+    if current_admin.is_superadmin:
+        return current_admin
+    if current_admin.is_platform_support and request.method in ("GET", "HEAD"):
+        return current_admin
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="This operation requires the platform superadmin key.",
+    )

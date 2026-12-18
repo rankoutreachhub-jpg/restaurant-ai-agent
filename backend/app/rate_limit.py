@@ -189,3 +189,27 @@ widget_chat_rate_limiter = RateLimiter(
 widget_config_rate_limiter = RateLimiter(
     max_requests=30, window_seconds=60, name="widget_config", key_func=_widget_chat_key
 )
+
+# --- Phase 1: signup / authentication (app/routers/signup.py,
+# app/routers/auth_login.py) ---
+# Per-IP limiters are FastAPI dependencies like admin_rate_limiter. The
+# per-email limiters are called via .check(key) with the default
+# log_key=None, because their key is an email address (PII) that must
+# never be logged. A per-email 429 says only "recent requests named this
+# address" — never whether an account exists — so it is not an
+# enumeration signal. Same documented single-process limitation as every
+# limiter in this module (see the module docstring).
+signup_ip_rate_limiter = RateLimiter(max_requests=10, window_seconds=600, name="signup_ip")
+signup_email_rate_limiter = RateLimiter(max_requests=3, window_seconds=3600, name="signup_email")
+login_ip_rate_limiter = RateLimiter(max_requests=10, window_seconds=60, name="login_ip")
+login_email_rate_limiter = RateLimiter(max_requests=10, window_seconds=900, name="login_email")
+password_reset_email_rate_limiter = RateLimiter(max_requests=3, window_seconds=3600, name="password_reset_email")
+token_submit_ip_rate_limiter = RateLimiter(max_requests=20, window_seconds=600, name="token_submit_ip")
+
+ALL_RATE_LIMITERS = (
+    chat_rate_limiter, admin_rate_limiter, whatsapp_rate_limiter,
+    widget_chat_rate_limiter, widget_config_rate_limiter,
+    signup_ip_rate_limiter, signup_email_rate_limiter,
+    login_ip_rate_limiter, login_email_rate_limiter,
+    password_reset_email_rate_limiter, token_submit_ip_rate_limiter,
+)

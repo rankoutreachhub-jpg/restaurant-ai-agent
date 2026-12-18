@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
+from ..roles import CONVERSATIONS_VIEW
 from ..database import get_db
 from ..rate_limit import admin_rate_limiter
 
@@ -54,7 +55,7 @@ def list_conversations(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=CONVERSATIONS_VIEW)
 
     return (
         db.query(models.Conversation)
@@ -78,7 +79,7 @@ def list_conversation_messages(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=CONVERSATIONS_VIEW)
     conversation = _get_conversation_or_404(db, restaurant_id, conversation_id)
 
     return (

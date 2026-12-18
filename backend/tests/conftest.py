@@ -37,6 +37,15 @@ os.environ.setdefault("PADDLE_WEBHOOK_SECRET", "test-paddle-webhook-secret-not-r
 # two are kept separate in real deployments too.
 os.environ.setdefault("PADDLE_CHECKOUT_TOKEN_SECRET", "test-paddle-checkout-token-secret-not-real")
 
+# Jantar AI Phase 1 (signup/activation): fixed, known-in-tests values —
+# never real secrets. Background jobs are off so tests drive the outbox
+# sweep and cleanup explicitly and deterministically. Email sending is
+# left UNconfigured (no RESEND_API_KEY) so no test can ever send a real
+# email; tests that exercise sending stub app.email_client.httpx.post.
+os.environ.setdefault("ACTIVATION_TOKEN_SECRET", "test-activation-token-secret-not-real-0000000000")
+os.environ.setdefault("FRONTEND_BASE_URL", "https://frontend.test")
+os.environ["BACKGROUND_JOBS_ENABLED"] = "false"
+
 _db_fd, _db_path = tempfile.mkstemp(suffix=".db")
 os.close(_db_fd)
 os.environ["DATABASE_URL"] = f"sqlite:///{_db_path}"
@@ -59,9 +68,7 @@ from fastapi.testclient import TestClient
 from app import models
 from app.database import SessionLocal
 from app.main import app
-from app.rate_limit import (
-    admin_rate_limiter, chat_rate_limiter, whatsapp_rate_limiter, widget_chat_rate_limiter,
-)
+from app.rate_limit import ALL_RATE_LIMITERS
 
 ADMIN_API_KEY = os.environ["ADMIN_API_KEY"]
 
@@ -70,6 +77,15 @@ ADMIN_API_KEY = os.environ["ADMIN_API_KEY"]
 def client():
     """A TestClient with the app's startup (DB creation + seeding) run."""
     with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture()
+def https_client():
+    """Like `client`, but over https://, so the Secure session/CSRF
+    cookies (Phase 1) are stored and sent back exactly as a browser on an
+    HTTPS origin would. Each test gets its own cookie jar."""
+    with TestClient(app, base_url="https://testserver") as test_client:
         yield test_client
 
 
@@ -184,10 +200,8 @@ def _reset_rate_limits():
     ("testclient"), so without this, hits from one test would count
     against the next one. Reset before every test for isolation.
     """
-    chat_rate_limiter.reset()
-    admin_rate_limiter.reset()
-    whatsapp_rate_limiter.reset()
-    widget_chat_rate_limiter.reset()
+    for limiter in ALL_RATE_LIMITERS:
+        limiter.reset()
     yield
 
 

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<!-- This page is opened from an emailed link whose token is in the URL
+     fragment; no-referrer guarantees the page URL is never sent anywhere
+     as a Referer, even before the script below strips the fragment. -->
+<meta name="referrer" content="no-referrer">
+<title>Confirm your email — Jantar AI</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+<link rel="stylesheet" href="css/jantar-auth.css">
+</head>
+<body>
+<main class="auth-shell">
+  <div class="brand-bar"><a href="index.html">Jantar AI</a></div>
+  <div class="card">
+    <section id="confirm-view" class="hidden">
+      <h1>Confirm your email</h1>
+      <p class="lead">Click the button below to confirm this is your email address and continue setting up your restaurant.</p>
+      <button type="button" class="btn" id="confirm-btn">Confirm my email</button>
+      <div class="status" id="confirm-status" role="alert" aria-live="assertive"></div>
+    </section>
+
+    <section id="invalid-view" class="hidden">
+      <h1>This link can't be used</h1>
+      <p class="lead" id="invalid-message">This confirmation link is invalid or has expired. Links can only be used once and expire after 24 hours.</p>
+      <label for="resend-email">Email address</label>
+      <input type="email" id="resend-email" autocomplete="email">
+      <button type="button" class="btn" id="resend-btn">Send a new link</button>
+      <div class="status" id="resend-status" role="status" aria-live="polite"></div>
+      <p class="link-row">Already confirmed? <a href="login.html">Sign in</a> · <a href="signup.html">Start again</a></p>
+    </section>
+  </div>
+</main>
+
+<script src="js/jantar-api.js"></script>
+<script>
+"use strict";
+(function () {
+  // Read the token from the fragment and immediately strip it from the
+  // address bar. Nothing is sent to the server until the user clicks.
+  var token = JantarApi.takeFragmentToken();
+  var confirmView = document.getElementById("confirm-view");
+  var invalidView = document.getElementById("invalid-view");
+
+  function showInvalid(message) {
+    if (message) document.getElementById("invalid-message").textContent = message;
+    confirmView.classList.add("hidden");
+    invalidView.classList.remove("hidden");
+  }
+
+  if (!token) { showInvalid(); } else { confirmView.classList.remove("hidden"); }
+
+  document.getElementById("confirm-btn").addEventListener("click", async function () {
+    var button = this;
+    var status = document.getElementById("confirm-status");
+    button.disabled = true;
+    button.textContent = "Confirming…";
+    var result = await JantarApi.request("POST", "/signup/verify-email/confirm", { token: token });
+    token = null;
+    if (!result.ok) {
+      if (result.status === 400) { showInvalid(result.message); return; }
+      button.disabled = false;
+      button.textContent = "Confirm my email";
+      JantarApi.show(status, result.message);
+      return;
+    }
+    try {
+      sessionStorage.setItem("jantar_signup", JSON.stringify(result.data));
+    } catch (e) {
+      JantarApi.show(status, "Your browser blocked session storage, which this page needs. Please allow it and use a new link.");
+      return;
+    }
+    window.location.replace("plan-confirmation.html");
+  });
+
+  document.getElementById("resend-btn").addEventListener("click", async function () {
+    var email = document.getElementById("resend-email").value.trim();
+    var status = document.getElementById("resend-status");
+    if (!email) { JantarApi.show(status, "Please enter your email address."); return; }
+    this.disabled = true;
+    var result = await JantarApi.request("POST", "/signup/resend-verification", { email: email });
+    this.disabled = false;
+    JantarApi.show(status, result.ok ? result.data.message : result.message, result.ok ? "info" : "error");
+  });
+})();
+</script>
+</body>
+</html>
