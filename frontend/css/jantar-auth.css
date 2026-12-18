@@ -103,3 +103,6 @@ input:focus, button:focus-visible, .plan-option:focus-within {
   .plan-options.row .plan-option { flex: 1; flex-direction: column; align-items: flex-start; }
   .plan-options.row .plan-option .plan-price { margin-left: 0; }
 }
+/* Honeypot (review fix M3): off-screen, not display:none, so simple bots
+   still fill it; hidden from keyboard and assistive technology users. */
+.hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }

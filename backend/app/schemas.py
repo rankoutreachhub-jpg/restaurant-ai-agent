@@ -661,10 +661,18 @@ TokenStr = Annotated[str, Field(min_length=1, max_length=300)]
 
 class SignupCreate(BaseModel):
     restaurant_name: str = Field(..., min_length=1, max_length=200)
+    # The owner's private sign-in email. Never used as public restaurant
+    # information (review fix M4).
     owner_email: EmailStr
     plan_code: PlanCode
     phone: Optional[str] = Field(default=None, max_length=50)
     address: Optional[str] = Field(default=None, max_length=300)
+    # Optional PUBLIC contact address shown to customers (e.g. in AI chat).
+    contact_email: Optional[EmailStr] = None
+    # Anti-abuse (review fix M3): a hidden form field real users never fill
+    # in, and the Cloudflare Turnstile response when CAPTCHA is configured.
+    website: Optional[str] = Field(default=None, max_length=200)
+    captcha_token: Optional[str] = Field(default=None, max_length=4096)
 
 
 class GenericMessageOut(BaseModel):
@@ -694,6 +702,10 @@ class VerifyEmailConfirmOut(BaseModel):
     # one pending restaurant, for 24 hours. Kept by the page in memory /
     # sessionStorage — never in a URL.
     continuation_token: str
+    # Passed to Paddle as custom_data.signup_reference on every checkout
+    # for this signup. Not a credential for anything else: it can only
+    # link a Paddle payment to THIS still-unpaid pending restaurant.
+    checkout_reference: str
 
 
 class TokenValidityOut(BaseModel):
@@ -772,6 +784,7 @@ class PendingSignupAdminOut(BaseModel):
     activation_last_attempted_at: Optional[datetime] = None
     next_attempt_at: Optional[datetime] = None
     activation_expires_at: Optional[datetime] = None
+    checkout_started_at: Optional[datetime] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -779,3 +792,29 @@ class PendingSignupAdminOut(BaseModel):
 
 class ActivationResendOut(BaseModel):
     outcome: str
+
+
+class PaddleEventAdminOut(BaseModel):
+    """A recorded Paddle notification, without its raw payload (which can
+    carry customer details). indicated_restaurant_id is the restaurant the
+    event's OWN signed custom_data points at, if any."""
+    id: int
+    event_id: str
+    event_type: str
+    occurred_at: Optional[datetime] = None
+    provider_subscription_id: Optional[str] = None
+    restaurant_id: Optional[int] = None
+    applied: bool
+    created_at: datetime
+    indicated_restaurant_id: Optional[int] = None
+
+
+class PaddleEventReconcileOut(BaseModel):
+    outcome: str
+    restaurant_id: Optional[int] = None
+    new_status: Optional[str] = None
+
+
+class SignupConfigOut(BaseModel):
+    # Public Turnstile site key when CAPTCHA is enabled, else null.
+    turnstile_site_key: Optional[str] = None

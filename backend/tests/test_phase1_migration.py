@@ -1,6 +1,8 @@
 """
-Phase 1 migration (b7c3d9e1f2a4): upgrade from the previous head with
-pre-existing data, no model/migration drift, clean downgrade, re-upgrade.
+Phase 1 migrations — b7c3d9e1f2a4 (foundation) and f3a91c7d2b6e (PR #21
+review fixes): upgrade step by step from the previous head with
+pre-existing data at each step, no model/migration drift at head, a clean
+downgrade of each revision with existing data preserved, and re-upgrade.
 
 Runs Alembic in a subprocess against a throwaway database — never the
 suite's own database, and never a remote one. SQLite always runs.
@@ -20,6 +22,7 @@ import pytest
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PREVIOUS_HEAD = "e939329b9fc1"
 PHASE1_REVISION = "b7c3d9e1f2a4"
+REVIEW_FIXES_REVISION = "f3a91c7d2b6e"
 
 _SEED_PRE_EXISTING = """
 import os, sqlalchemy as sa
@@ -30,19 +33,68 @@ with e.begin() as c:
     c.execute(sa.text("INSERT INTO admin_restaurant_access (admin_user_id,restaurant_id) SELECT (SELECT max(id) FROM admin_users),(SELECT max(id) FROM restaurants)"))
 """
 
-_CHECK_UPGRADED = """
+_CHECK_PHASE1_DATA = """
+import os, sqlalchemy as sa
+e = sa.create_engine(os.environ["DATABASE_URL"])
+with e.connect() as c:
+    assert c.execute(sa.text("SELECT role FROM admin_restaurant_access")).scalar() == "owner"
+    row = c.execute(sa.text("SELECT email,password_hash,platform_role,key_id FROM admin_users")).one()
+    assert tuple(row) == (None, None, None, "k_pre"), row
+print("OK")
+"""
+
+# A Phase 1 signup that already exists when the review-fix revision runs.
+_SEED_PHASE1_SIGNUP = """
+import os, sqlalchemy as sa
+e = sa.create_engine(os.environ["DATABASE_URL"])
+with e.begin() as c:
+    c.execute(sa.text(
+        "INSERT INTO pending_signups (restaurant_id, owner_email, email_verification_token_hash,"
+        " email_verification_expires_at, activation_status, activation_attempts, activation_outcome_uncertain)"
+        " SELECT max(id), 'pre@example.com', 'vhash', '2030-01-01 00:00:00', 'not_needed', 0, false FROM restaurants"))
+print("OK")
+"""
+
+_CHECK_HEAD = """
 import os, sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.autogenerate import compare_metadata
 from app import models
 from app.database import Base
 e = sa.create_engine(os.environ["DATABASE_URL"])
+expect_signup = os.environ["EXPECT_PRE_SIGNUP"] == "1"
 with e.connect() as c:
-    assert c.execute(sa.text("SELECT role FROM admin_restaurant_access")).scalar() == "owner"
-    row = c.execute(sa.text("SELECT email,password_hash,platform_role,key_id FROM admin_users")).one()
-    assert tuple(row) == (None, None, None, "k_pre"), row
+    rows = c.execute(sa.text(
+        "SELECT owner_email, checkout_reference_hash, checkout_started_at FROM pending_signups")).all()
+    if expect_signup:
+        assert [tuple(r) for r in rows] == [("pre@example.com", None, None)], rows
+    assert c.execute(sa.text("SELECT count(*) FROM trusted_devices")).scalar() == 0
     diff = compare_metadata(MigrationContext.configure(c), Base.metadata)
     assert not diff, diff
+print("OK")
+"""
+
+_SEED_REVIEW_FIX_DATA = """
+import os, sqlalchemy as sa
+e = sa.create_engine(os.environ["DATABASE_URL"])
+with e.begin() as c:
+    c.execute(sa.text("UPDATE pending_signups SET checkout_reference_hash='rhash', checkout_started_at='2026-01-01 00:00:00'"))
+    c.execute(sa.text(
+        "INSERT INTO trusted_devices (admin_user_id, device_hash, expires_at)"
+        " SELECT max(id), 'dhash', '2030-01-01 00:00:00' FROM admin_users"))
+print("OK")
+"""
+
+_CHECK_REVIEW_FIXES_DOWNGRADED = """
+import os, sqlalchemy as sa
+e = sa.create_engine(os.environ["DATABASE_URL"])
+insp = sa.inspect(e)
+assert "trusted_devices" not in insp.get_table_names()
+cols = [c["name"] for c in insp.get_columns("pending_signups")]
+assert "checkout_reference_hash" not in cols and "checkout_started_at" not in cols, cols
+with e.connect() as c:
+    assert c.execute(sa.text("SELECT owner_email FROM pending_signups")).scalar() == "pre@example.com"
+    assert c.execute(sa.text("SELECT key_id FROM admin_users")).scalar() == "k_pre"
 print("OK")
 """
 
@@ -87,15 +139,31 @@ def _python(env, code):
 
 def _exercise(database_url, tmp_path):
     env = _env(database_url, tmp_path)
+    # Phase 1 foundation over pre-existing (pre-Phase-1) data.
     _alembic(env, "upgrade", PREVIOUS_HEAD)
     _python(env, _SEED_PRE_EXISTING)
+    _alembic(env, "upgrade", PHASE1_REVISION)
+    assert "OK" in _python(env, _CHECK_PHASE1_DATA)
+    # Review fixes over pre-existing Phase 1 data (an in-flight signup).
+    _python(env, _SEED_PHASE1_SIGNUP)
     _alembic(env, "upgrade", "head")
-    assert _alembic(env, "current").strip().endswith(f"{PHASE1_REVISION} (head)")
-    assert "OK" in _python(env, _CHECK_UPGRADED)
-    _alembic(env, "downgrade", "-1")
+    assert _alembic(env, "current").strip().endswith(f"{REVIEW_FIXES_REVISION} (head)")
+    head_env = dict(env, EXPECT_PRE_SIGNUP="1")
+    assert "OK" in _python(head_env, _CHECK_HEAD)
+    assert "OK" in _python(env, _CHECK_PHASE1_DATA)
+    # Downgrade the review fixes with data in the new columns/table:
+    # pre-existing rows survive.
+    _python(env, _SEED_REVIEW_FIX_DATA)
+    _alembic(env, "downgrade", PHASE1_REVISION)
+    assert "OK" in _python(env, _CHECK_REVIEW_FIXES_DOWNGRADED)
+    # Re-upgrade, then downgrade all the way to the pre-Phase-1 head.
+    _alembic(env, "upgrade", "head")
+    assert "OK" in _python(head_env, _CHECK_HEAD)
+    _alembic(env, "downgrade", PREVIOUS_HEAD)
     assert "OK" in _python(env, _CHECK_DOWNGRADED)
     _alembic(env, "upgrade", "head")
-    assert "OK" in _python(env, _CHECK_UPGRADED)
+    assert "OK" in _python(dict(env, EXPECT_PRE_SIGNUP="0"), _CHECK_HEAD)
+    assert "OK" in _python(env, _CHECK_PHASE1_DATA)
 
 
 def test_phase1_migration_on_sqlite(tmp_path):

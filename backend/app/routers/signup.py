@@ -49,15 +49,18 @@ from ..admin_keys import generate_key
 from ..audit import ACTOR_ANONYMOUS, record_audit_event
 from ..auth import AUTH_SESSION
 from ..csrf import require_trusted_origin
+from ..client_ip import client_ip
 from ..database import get_db
+from ..login_protection import ensure_sign_in_allowed, record_sign_in_failure, remember_device
 from ..paddle_checkout_tokens import issue_checkout_token
 from ..paddle_webhooks import PADDLE_PRICE_ID_TO_PLAN_CODE
 from ..password_hashing import hash_password, password_policy_error, verify_password
 from ..plans import PLAN_CODES, PLAN_LIMITS
 from ..rate_limit import (
-    login_email_rate_limiter, signup_email_rate_limiter, signup_ip_rate_limiter, token_submit_ip_rate_limiter,
+    signup_email_rate_limiter, signup_ip_rate_limiter, token_submit_ip_rate_limiter,
 )
 from ..roles import OWNER
+from ..signup_abuse import captcha_enabled, captcha_passes, enforce_global_email_budget
 from ..signup_tokens import (
     EMAIL_VERIFICATION_TTL, atomic_consume, generate_token, hash_token, normalize_presented_token, utcnow,
 )
@@ -120,7 +123,10 @@ def _create_pending_signup(db: Session, data: schemas.SignupCreate, email: str, 
         name=data.restaurant_name.strip(),
         address=(data.address or "").strip(),
         phone=(data.phone or "").strip(),
-        email=email,
+        # The PUBLIC contact address, never the owner's sign-in email
+        # (review fix M4). Empty until the owner provides one; onboarding
+        # status flags it as missing.
+        email=(data.contact_email or "").strip().lower(),
     )
     db.add(restaurant)
     db.flush()
@@ -159,8 +165,17 @@ def create_signup(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
+    if data.website:
+        # Honeypot (review fix M3): only bots fill this hidden field. Same
+        # response as a real signup; nothing is created or sent.
+        record_audit_event(db, "signup.honeypot_rejected", actor_type=ACTOR_ANONYMOUS)
+        db.commit()
+        return {"message": _SIGNUP_ACCEPTED}
+    if not captcha_passes(data.captcha_token, client_ip(request)):
+        raise HTTPException(status_code=400, detail="Please complete the verification challenge and try again.")
     email = normalize_email(data.owner_email)
     signup_email_rate_limiter.check(f"signup:{email}", path=request.url.path)
+    enforce_global_email_budget(db)
     now = utcnow()
 
     for _ in range(2):
@@ -203,6 +218,7 @@ def resend_verification(
 ):
     email = normalize_email(data.email)
     signup_email_rate_limiter.check(f"signup:{email}", path=request.url.path)
+    enforce_global_email_budget(db)  # before any lookup: reveals nothing
     row = _open_unverified_signup(db, email)
     if row is not None:
         token = _refresh_verification(row, utcnow())
@@ -270,6 +286,11 @@ def confirm_email(data: schemas.TokenSubmit, db: Session = Depends(get_db)):
     continuation_token, continuation_hash = generate_token()
     row.checkout_access_token_hash = continuation_hash
     row.checkout_access_expires_at = now + CHECKOUT_ACCESS_TTL
+    # Issued once per signup and reused by every checkout attempt, so a
+    # payment from any of them associates no matter how late Paddle
+    # delivers its webhook (review fix H1). Hash-only storage.
+    checkout_reference, checkout_reference_hash = generate_token()
+    row.checkout_reference_hash = checkout_reference_hash
     restaurant = db.query(models.Restaurant).filter(models.Restaurant.id == row.restaurant_id).one()
     subscription = db.query(models.Subscription).filter(models.Subscription.restaurant_id == row.restaurant_id).one()
     record_audit_event(
@@ -283,6 +304,7 @@ def confirm_email(data: schemas.TokenSubmit, db: Session = Depends(get_db)):
         selected_plan_code=subscription.plan_code,
         plans=_plan_options(),
         continuation_token=continuation_token,
+        checkout_reference=checkout_reference,
     )
 
 
@@ -325,6 +347,8 @@ def start_checkout(restaurant_id: int, data: schemas.StartCheckoutRequest, db: S
         raise HTTPException(status_code=409, detail="This restaurant's subscription is already set up.")
 
     subscription.plan_code = data.plan_code
+    if row.checkout_started_at is None:
+        row.checkout_started_at = utcnow()
     record_audit_event(
         db, "signup.checkout_started", actor_type=ACTOR_ANONYMOUS, restaurant_id=restaurant_id,
         details={"pending_signup_id": row.id, "plan_code": data.plan_code},
@@ -412,7 +436,8 @@ def activate(data: schemas.ActivateRequest, request: Request, response: Response
         # An existing Jantar AI login: link the new restaurant to it only
         # after re-authenticating with that account's existing password.
         # Never creates a duplicate AdminUser; never links silently.
-        login_email_rate_limiter.check(f"login:{row.owner_email}", path=request.url.path)
+        # Same lockout-safe failure accounting as /auth/login (review fix M1).
+        device = ensure_sign_in_allowed(db, request, row.owner_email, existing)
         if existing.platform_role is not None:
             raise HTTPException(
                 status_code=409,
@@ -422,6 +447,7 @@ def activate(data: schemas.ActivateRequest, request: Request, response: Response
         if not existing.is_active or not existing.password_hash:
             raise HTTPException(status_code=409, detail="This account cannot be linked. Please contact support.")
         if not verify_password(data.password, existing.password_hash):
+            record_sign_in_failure(request, row.owner_email, device)
             record_audit_event(
                 db, "signup.link_reauthentication_failed", actor_type=ACTOR_ANONYMOUS,
                 actor_admin_user_id=existing.id, restaurant_id=restaurant.id,
@@ -432,6 +458,7 @@ def activate(data: schemas.ActivateRequest, request: Request, response: Response
                 detail="Incorrect password for your existing Jantar AI account.",
             )
     else:
+        device = None
         policy_error = password_policy_error(data.password)
         if policy_error:
             raise HTTPException(status_code=422, detail=policy_error)
@@ -469,6 +496,7 @@ def activate(data: schemas.ActivateRequest, request: Request, response: Response
     db.flush()
     db.refresh(user)
     body = start_authenticated_session(db, user, request, response)
+    remember_device(db, response, user, device)
     record_audit_event(
         db, "signup.activated", actor_type=AUTH_SESSION, actor_admin_user_id=user.id,
         restaurant_id=restaurant.id,
@@ -510,6 +538,7 @@ def resend_activation(
     whose new link invalidates the old one. Uniform response either way."""
     email = normalize_email(data.email)
     signup_email_rate_limiter.check(f"activation:{email}", path=request.url.path)
+    enforce_global_email_budget(db)  # before any lookup: reveals nothing
     rows = (
         db.query(models.PendingSignup)
         .filter(models.PendingSignup.owner_email == email, models.PendingSignup.activated_at.is_(None))
@@ -528,3 +557,10 @@ def resend_activation(
     for row_id in to_attempt:
         background_tasks.add_task(attempt_activation_send_in_new_session, row_id)
     return {"message": _RESEND_ACCEPTED}
+
+
+@router.get("/config", response_model=schemas.SignupConfigOut)
+def signup_config():
+    """Public, non-secret settings the signup page needs (the Turnstile
+    SITE key, which is designed to be public; never the secret key)."""
+    return {"turnstile_site_key": config.TURNSTILE_SITE_KEY if captcha_enabled() else None}

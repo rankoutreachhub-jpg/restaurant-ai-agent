@@ -37,6 +37,8 @@ from ..audit import record_audit_event
 from ..auth import AdminIdentity, get_current_admin, require_platform_access
 from ..database import get_db
 from ..onboarding_status import compute_restaurant_onboarding_status
+
+from ..paddle_webhooks import event_payload, reconcile_unassociated_event, restaurant_indicated_by_event
 from ..rate_limit import admin_rate_limiter
 from ..sessions import revoke_all_sessions
 from ..subscription_enforcement import (
@@ -690,3 +692,59 @@ def platform_resend_activation(
     if outcome in ("requeued_same_event", "reissued_new_event"):
         background_tasks.add_task(attempt_activation_send_in_new_session, row.id)
     return {"outcome": outcome}
+
+
+
+# =========================================================
+# PADDLE EVENT RECONCILIATION (review fix H2)
+# A paid event that could not be associated (e.g. delivered after a
+# checkout token expired) is surfaced here and can be applied — but ONLY
+# to the restaurant its own signed custom_data points at. A super admin
+# triggers it; nobody chooses the target. Read: super + support admin.
+# =========================================================
+
+@router.get("/paddle-events", response_model=list[schemas.PaddleEventAdminOut])
+def list_paddle_events(
+    unassociated: bool = Query(default=True),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.PaddleWebhookEvent)
+    if unassociated:
+        query = query.filter(
+            models.PaddleWebhookEvent.restaurant_id.is_(None),
+            models.PaddleWebhookEvent.applied.is_(False),
+        )
+    rows = query.order_by(models.PaddleWebhookEvent.id.desc()).limit(limit).all()
+    return [
+        schemas.PaddleEventAdminOut(
+            id=r.id, event_id=r.event_id, event_type=r.event_type, occurred_at=r.occurred_at,
+            provider_subscription_id=r.provider_subscription_id, restaurant_id=r.restaurant_id,
+            applied=r.applied, created_at=r.created_at,
+            indicated_restaurant_id=restaurant_indicated_by_event(db, event_payload(r)),
+        )
+        for r in rows
+    ]
+
+
+@router.post("/paddle-events/{paddle_event_id}/reconcile", response_model=schemas.PaddleEventReconcileOut)
+def reconcile_paddle_event(
+    paddle_event_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    row = db.query(models.PaddleWebhookEvent).filter(models.PaddleWebhookEvent.id == paddle_event_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Paddle event not found")
+    result = reconcile_unassociated_event(db, row)
+    record_audit_event(
+        db, "platform.paddle_event_reconcile", actor=current_admin, restaurant_id=result.get("restaurant_id"),
+        details={"paddle_event_db_id": paddle_event_id, "outcome": result["outcome"]},
+    )
+    db.commit()
+    if result.get("activation_queued_for") is not None:
+        background_tasks.add_task(attempt_activation_send_in_new_session, result["activation_queued_for"])
+    return schemas.PaddleEventReconcileOut(
+        outcome=result["outcome"], restaurant_id=result.get("restaurant_id"), new_status=result.get("new_status"),
+    )

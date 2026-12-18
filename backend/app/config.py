@@ -138,6 +138,32 @@ CREDENTIALED_ORIGINS = [o for o in ALLOWED_ORIGINS if _is_credential_safe_origin
 # codebase can safely guess or default to.
 FORWARDED_ALLOW_IPS = os.getenv("FORWARDED_ALLOW_IPS", "").strip()
 
+
+def _parse_trusted_proxies(raw: str):
+    """TRUSTED_PROXY_CIDRS: comma-separated IPs/CIDRs of the reverse
+    proxies allowed to report the client's address via X-Forwarded-For
+    (see app/client_ip.py). Invalid entries and catch-all ranges
+    (0.0.0.0/0, ::/0) are rejected — never "trust everyone"."""
+    import ipaddress
+
+    networks, rejected = [], []
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        try:
+            network = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            rejected.append(item)
+            continue
+        if network.prefixlen == 0:
+            rejected.append(item)
+            continue
+        networks.append(network)
+    return networks, rejected
+
+
+TRUSTED_PROXY_NETWORKS, TRUSTED_PROXY_REJECTED = _parse_trusted_proxies(os.getenv("TRUSTED_PROXY_CIDRS", ""))
+
 # Directory for the rotating application log file (see
 # app/logging_config.py). Defaults to backend/logs/, absolute for the
 # same reason DATABASE_URL is: it should land in the same place no
@@ -230,6 +256,18 @@ ACTIVATION_TOKEN_SECRET = os.getenv("ACTIVATION_TOKEN_SECRET", "").strip()
 # staging deployment must never silently email links pointing at the
 # production site. Left unset, those emails are not sent.
 FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "").strip().rstrip("/")
+
+# --- Signup anti-abuse (review fix M3; see app/signup_abuse.py) ---
+# Platform-wide cap on signup-related emails per rolling hour, counted
+# from the durable audit trail (holds across instances/restarts).
+try:
+    SIGNUP_EMAIL_HOURLY_BUDGET = max(1, int(os.getenv("SIGNUP_EMAIL_HOURLY_BUDGET", "200")))
+except ValueError:
+    SIGNUP_EMAIL_HOURLY_BUDGET = 200
+# Optional Cloudflare Turnstile CAPTCHA (free). Both must be set to enable
+# it; the site key is public, the secret key is server-side only.
+TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY", "").strip()
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
 
 # Runs the in-process periodic jobs (activation-email outbox sweep,
 # abandoned-signup cleanup — see app/background_jobs.py). On by default;
@@ -387,6 +425,19 @@ def validate_config():
             "(app/auth.py) — will reflect the proxy's address, not the real "
             "visitor's, until FORWARDED_ALLOW_IPS is set to that proxy's actual "
             "IP address(es). See backend/.env.example."
+        )
+
+    if TRUSTED_PROXY_REJECTED:
+        print(
+            "WARNING: TRUSTED_PROXY_CIDRS entries ignored as invalid or catch-all "
+            f"({len(TRUSTED_PROXY_REJECTED)} entr{'y' if len(TRUSTED_PROXY_REJECTED) == 1 else 'ies'}). "
+            "List only your reverse proxy's own address range(s)."
+        )
+    if not TRUSTED_PROXY_NETWORKS:
+        print(
+            "NOTE: TRUSTED_PROXY_CIDRS is not set, so X-Forwarded-For is ignored and "
+            "rate limits key on the TCP peer address. Behind a reverse proxy that "
+            "makes every visitor share one bucket — see backend/.env.example."
         )
 
     if not ACTIVATION_TOKEN_SECRET or not FRONTEND_BASE_URL:

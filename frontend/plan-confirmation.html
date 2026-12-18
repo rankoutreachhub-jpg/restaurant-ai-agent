@@ -51,7 +51,7 @@
 
   var signup = null;
   try { signup = JSON.parse(sessionStorage.getItem("jantar_signup") || "null"); } catch (e) { signup = null; }
-  if (!signup || !signup.continuation_token || !signup.restaurant_id || !Array.isArray(signup.plans)) {
+  if (!signup || !signup.continuation_token || !signup.checkout_reference || !signup.restaurant_id || !Array.isArray(signup.plans)) {
     document.getElementById("missing-view").classList.remove("hidden");
     return;
   }
@@ -112,7 +112,10 @@
     Paddle.Checkout.open({
       items: [{ priceId: result.data.price_id, quantity: 1 }],
       customer: { email: result.data.customer_email },
-      customData: { checkout_token: result.data.checkout_token },
+      // signup_reference never expires and only ever links a payment to
+      // THIS still-unpaid signup, so a late Paddle webhook still activates
+      // the account; checkout_token keeps the existing 15-minute path.
+      customData: { checkout_token: result.data.checkout_token, signup_reference: signup.checkout_reference },
       settings: {
         displayMode: "overlay",
         successUrl: window.location.origin + "/checkout-success.html"

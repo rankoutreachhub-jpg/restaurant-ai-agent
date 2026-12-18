@@ -241,3 +241,33 @@ def whatsapp_number(client, admin_headers):
         return phone_number_id
 
     return _make
+
+
+# --- Strict CI mode (PR #21 review fix M5) ---
+# The browser (Playwright/Chromium) and PostgreSQL suites skip themselves
+# when their prerequisites are missing, which is right on a developer
+# laptop but would let CI go green without ever running them. With
+# JANTAR_CI_FAIL_ON_SKIP=1 (set only in .github/workflows/ci.yml), any
+# skip — at collection time or at test time — is reported as a failure.
+_FAIL_ON_SKIP = os.environ.get("JANTAR_CI_FAIL_ON_SKIP") == "1"
+
+
+def _fail_skip(report):
+    report.outcome = "failed"
+    report.longrepr = f"JANTAR_CI_FAIL_ON_SKIP=1 but this was skipped: {report.longrepr}"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    outcome = yield
+    report = outcome.get_result()
+    if _FAIL_ON_SKIP and report.skipped:
+        _fail_skip(report)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    if _FAIL_ON_SKIP and report.skipped and not hasattr(report, "wasxfail"):
+        _fail_skip(report)

@@ -29,6 +29,15 @@
         <label for="phone">Restaurant phone <span class="hint">(optional)</span></label>
         <input type="tel" id="phone" name="phone" maxlength="50" autocomplete="tel">
 
+        <label for="contact-email">Public contact email <span class="hint">(optional)</span></label>
+        <input type="email" id="contact-email" name="contact_email" maxlength="254" autocomplete="off">
+        <p class="hint">Shown to your customers. Your sign-in email above is private and never shown publicly.</p>
+
+        <div class="hp-field" aria-hidden="true">
+          <label for="website">Leave this field empty</label>
+          <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+        </div>
+
         <fieldset style="border:0;padding:0;margin:16px 0 0">
           <legend style="font-weight:600;font-size:14px;margin-bottom:6px">Plan</legend>
           <div class="plan-options" id="plan-options">
@@ -39,6 +48,7 @@
           <p class="hint">You can review and change this before paying. See <a href="pricing.html">what each plan includes</a>.</p>
         </fieldset>
 
+        <div id="captcha" class="hidden" style="margin-top:18px"></div>
         <button type="submit" class="btn" id="submit-btn">Continue</button>
         <div class="status" id="form-status" role="alert" aria-live="assertive"></div>
       </form>
@@ -64,6 +74,25 @@
   var status = document.getElementById("form-status");
   var submitBtn = document.getElementById("submit-btn");
   var submittedEmail = "";
+  var captchaEnabled = false;
+  var captchaWidget = null;
+
+  // Cloudflare Turnstile is loaded ONLY when the backend has it enabled
+  // (it returns the public site key; the secret never leaves the server).
+  JantarApi.request("GET", "/signup/config").then(function (result) {
+    var siteKey = result.ok && result.data ? result.data.turnstile_site_key : null;
+    if (!siteKey) return;
+    captchaEnabled = true;
+    var box = document.getElementById("captcha");
+    box.classList.remove("hidden");
+    window.onJantarTurnstileLoad = function () {
+      captchaWidget = window.turnstile.render(box, { sitekey: siteKey });
+    };
+    var script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onJantarTurnstileLoad&render=explicit";
+    script.async = true;
+    document.head.appendChild(script);
+  });
 
   function syncPlanSelection() {
     document.querySelectorAll(".plan-option").forEach(function (option) {
@@ -85,6 +114,12 @@
     var name = document.getElementById("restaurant-name").value.trim();
     var email = document.getElementById("owner-email").value.trim();
     var phone = document.getElementById("phone").value.trim();
+    var contactEmail = document.getElementById("contact-email").value.trim();
+    var captchaToken = null;
+    if (captchaEnabled) {
+      captchaToken = window.turnstile ? window.turnstile.getResponse(captchaWidget) : "";
+      if (!captchaToken) { JantarApi.show(status, "Please complete the verification check."); return; }
+    }
     var plan = (document.querySelector('input[name="plan"]:checked') || {}).value;
     if (!name) { JantarApi.show(status, "Please enter your restaurant's name."); return; }
     if (!email || email.indexOf("@") < 1) { JantarApi.show(status, "Please enter a valid email address."); return; }
@@ -92,8 +127,12 @@
     submitBtn.disabled = true;
     submitBtn.textContent = "Sending…";
     var result = await JantarApi.request("POST", "/signup/restaurants", {
-      restaurant_name: name, owner_email: email, plan_code: plan, phone: phone || null
+      restaurant_name: name, owner_email: email, plan_code: plan, phone: phone || null,
+      contact_email: contactEmail || null,
+      website: document.getElementById("website").value || null,
+      captcha_token: captchaToken
     });
+    if (captchaEnabled && window.turnstile) window.turnstile.reset(captchaWidget);
     submitBtn.disabled = false;
     submitBtn.textContent = "Continue";
     if (!result.ok) { JantarApi.show(status, result.message); return; }

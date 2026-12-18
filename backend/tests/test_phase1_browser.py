@@ -275,6 +275,31 @@ def test_signup_page_submits_and_shows_check_inbox(page, frontend_server, fake):
     assert len(fake.dispatched_to(email)) == 1
 
 
+def test_signup_page_honeypot_hidden_contact_email_separate_no_captcha_script(page, frontend_server, fake):
+    """Review fixes M3/M4 in a real browser: the honeypot is not visible
+    to people, the optional public contact email is stored separately
+    from the private sign-in email, and no third-party CAPTCHA script is
+    loaded while Turnstile is not configured."""
+    email, contact = unique_email(), unique_email("contact")
+    page.goto(f"{frontend_server}/signup.html")
+    box = page.locator(".hp-field").bounding_box()
+    assert box is not None and box["x"] + box["width"] <= 0, box  # rendered fully off-screen
+    assert page.get_attribute(".hp-field", "aria-hidden") == "true"
+    assert page.get_attribute("#website", "tabindex") == "-1"
+    page.fill("#restaurant-name", "Contact Bistro")
+    page.fill("#owner-email", email)
+    page.fill("#contact-email", contact)
+    page.click("#submit-btn")
+    page.wait_for_selector("#sent-view", state="visible")
+    assert page.locator("script[src*='challenges.cloudflare.com']").count() == 0
+    db = SessionLocal()
+    try:
+        row = db.query(models.PendingSignup).filter_by(owner_email=email).one()
+        assert db.get(models.Restaurant, row.restaurant_id).email == contact
+    finally:
+        db.close()
+
+
 def test_token_pages_declare_no_referrer():
     for name in ("verify-email.html", "activate.html", "reset-password.html", "login.html",
                  "signup.html", "plan-confirmation.html"):

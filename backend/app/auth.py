@@ -51,6 +51,7 @@ from sqlalchemy.orm import Session
 
 from . import config, models
 from .admin_keys import split_key, verify_secret
+from .client_ip import client_ip
 from .csrf import verify_csrf
 from .database import get_db
 from .roles import READ_ONLY_PERMISSIONS, SUPER_ADMIN, SUPPORT_ADMIN, role_has_permission
@@ -227,7 +228,7 @@ def get_current_admin(
 
     # Log the fact of a rejected attempt (client + path) as a
     # security-relevant event — never the submitted key value itself.
-    client = request.client.host if request.client else "unknown"
+    client = client_ip(request)
     logger.warning(
         "Admin authentication failed (client=%s path=%s)",
         client,

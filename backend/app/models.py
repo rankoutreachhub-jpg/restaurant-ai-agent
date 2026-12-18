@@ -614,6 +614,18 @@ class PendingSignup(Base):
     # Hash-only storage, like every other token here.
     checkout_access_token_hash = Column(String, nullable=True, index=True)
     checkout_access_expires_at = Column(DateTime, nullable=True)
+    # Review fix H1: a random per-signup reference, issued once at email
+    # verification and passed to Paddle as custom_data.signup_reference.
+    # Unlike the 15-minute checkout_token it does NOT expire, so a webhook
+    # Paddle delivers late (retries after an outage, a slow buyer) still
+    # associates with this signup. Only its sha256 is stored. It can only
+    # ever link a Paddle subscription to THIS still-unlinked pending
+    # restaurant (see app/paddle_webhooks.py:_resolve_restaurant_id).
+    checkout_reference_hash = Column(String, nullable=True, unique=True, index=True)
+    # Review fix H2: set the first time checkout starts. A signup that has
+    # entered checkout is never auto-deleted (app/signup_cleanup.py) —
+    # money may have changed hands; it needs reconciliation, not deletion.
+    checkout_started_at = Column(DateTime, nullable=True)
 
     activation_token_hash = Column(String, nullable=True, index=True)
     activation_expires_at = Column(DateTime, nullable=True)
@@ -744,3 +756,27 @@ class AuditEvent(Base):
     restaurant_id = Column(Integer, nullable=True)
     details = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class TrustedDevice(Base):
+    """
+    A browser that has previously signed in successfully as this user
+    (review fix M1 — see app/login_protection.py). It is identified by a
+    random value in the HttpOnly `__Host-device` cookie; only sha256 of
+    that value is stored.
+
+    Purpose: per-account failed-login limits must not let an attacker who
+    merely knows an owner's email lock the owner out. Failures from
+    untrusted browsers are limited per account; a request presenting a
+    valid trusted-device cookie for that same account is exempt from the
+    per-account limit (it is still subject to per-IP limits, and the
+    password is always verified). This is OWASP's "device cookie" defence.
+    """
+    __tablename__ = "trusted_devices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=False, index=True)
+    device_hash = Column(String, nullable=False, unique=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False)

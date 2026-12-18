@@ -16,7 +16,15 @@ holds, each checked explicitly — never inferred from the others:
   - no AdminRestaurantAccess exists for it (no account was ever linked);
   - none of the customer-data tables has a single row for it (bookings,
     conversations, menu items, FAQs, opening hours, WhatsApp numbers,
-    widget allowed origins).
+    widget allowed origins);
+  - (review fix H2) the signup never entered checkout — once a Paddle
+    checkout has been started, money may have changed hands even if no
+    webhook was ever associated, so the signup is kept for reconciliation
+    and never auto-deleted;
+  - (review fix H2) no recorded-but-UNASSOCIATED Paddle event points at
+    the restaurant through its own signup reference or signed checkout
+    token (see app/paddle_webhooks.py:unassociated_events_indicating) —
+    a paid event that failed association is a payment record too.
 
 So it can never delete an activated restaurant, a Paddle-linked
 subscription, a payment record, or customer data. If any check fails the
@@ -42,6 +50,7 @@ from sqlalchemy.orm import Session
 from . import models
 from .audit import ACTOR_SYSTEM, record_audit_event
 from .database import SessionLocal
+from .paddle_webhooks import unassociated_events_indicating
 from .signup_tokens import utcnow
 
 logger = logging.getLogger(__name__)
@@ -66,6 +75,10 @@ def _skip_reason(db: Session, signup: models.PendingSignup) -> Optional[str]:
     rid = signup.restaurant_id
     if signup.activated_at is not None or signup.activation_status != "not_needed":
         return "activation_started"
+    if signup.checkout_started_at is not None:
+        return "checkout_started_needs_reconciliation"
+    if unassociated_events_indicating(db, rid):
+        return "unassociated_payment_event"
     subscription = db.query(models.Subscription).filter(models.Subscription.restaurant_id == rid).first()
     if subscription is not None and (
         subscription.status != "pending"

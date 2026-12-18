@@ -27,11 +27,14 @@ from ..audit import ACTOR_ANONYMOUS, record_audit_event
 from ..auth import AUTH_SESSION, AdminIdentity, get_current_admin, resolve_session_identity
 from ..csrf import require_trusted_origin, verify_csrf
 from ..database import get_db
+from ..login_protection import (
+    ensure_sign_in_allowed, record_sign_in_failure, remember_device, revoke_trusted_devices,
+)
 from ..password_hashing import (
     burn_equivalent_verify_time, hash_password, needs_rehash, password_policy_error, verify_password,
 )
 from ..rate_limit import (
-    login_email_rate_limiter, login_ip_rate_limiter, password_reset_email_rate_limiter,
+    login_ip_rate_limiter, password_reset_email_rate_limiter,
     token_submit_ip_rate_limiter,
 )
 from ..sessions import (
@@ -80,15 +83,20 @@ def start_authenticated_session(
 @router.post(
     "/login",
     response_model=schemas.AuthSessionOut,
-    dependencies=[Depends(login_ip_rate_limiter), Depends(require_trusted_origin)],
+    # The per-IP limiter is applied inside ensure_sign_in_allowed, AFTER the
+    # trusted-device check, so it cannot be used to lock an owner out.
+    dependencies=[Depends(require_trusted_origin)],
 )
 def login(data: schemas.LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     email = normalize_email(data.email)
-    login_email_rate_limiter.check(f"login:{email}", path=request.url.path)
-
     user = db.query(models.AdminUser).filter(models.AdminUser.email == email).first()
+    # Failed attempts only, per (email, IP) and per email; a browser with a
+    # trusted-device cookie for this account is exempt (review fix M1).
+    device = ensure_sign_in_allowed(db, request, email, user)
+
     if user is None or not user.is_active or not user.password_hash:
         burn_equivalent_verify_time()
+        record_sign_in_failure(request, email, device)
         record_audit_event(
             db, "auth.login_failed", actor_type=ACTOR_ANONYMOUS,
             actor_admin_user_id=user.id if user is not None else None,
@@ -97,6 +105,7 @@ def login(data: schemas.LoginRequest, request: Request, response: Response, db: 
         raise _INVALID_LOGIN
 
     if not verify_password(data.password, user.password_hash):
+        record_sign_in_failure(request, email, device)
         record_audit_event(db, "auth.login_failed", actor_type=ACTOR_ANONYMOUS, actor_admin_user_id=user.id)
         db.commit()
         raise _INVALID_LOGIN
@@ -105,6 +114,7 @@ def login(data: schemas.LoginRequest, request: Request, response: Response, db: 
         user.password_hash = hash_password(data.password)
 
     body = start_authenticated_session(db, user, request, response)
+    remember_device(db, response, user, device)
     record_audit_event(db, "auth.login_succeeded", actor_type=AUTH_SESSION, actor_admin_user_id=user.id)
     db.commit()
     logger.info("Login succeeded (admin_user_id=%s)", user.id)
@@ -137,6 +147,7 @@ def logout_all(
     if current_admin.auth_method != AUTH_SESSION:
         raise HTTPException(status_code=400, detail="Logout from all sessions requires a signed-in session.")
     revoked = revoke_all_sessions(db, current_admin.admin_user_id)
+    revoke_trusted_devices(db, current_admin.admin_user_id)
     record_audit_event(db, "auth.logout_all", actor=current_admin, details={"sessions_revoked": revoked})
     db.commit()
     clear_auth_cookies(response)
@@ -248,6 +259,7 @@ def reset_password(data: schemas.PasswordResetConfirm, response: Response, db: S
     user.password_hash = hash_password(data.new_password)
     user.password_updated_at = now
     revoked = revoke_all_sessions(db, user.id)
+    revoke_trusted_devices(db, user.id)
     record_audit_event(
         db, "auth.password_reset_completed", actor_type=ACTOR_ANONYMOUS, actor_admin_user_id=user.id,
         details={"sessions_revoked": revoked},
