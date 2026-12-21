@@ -15,7 +15,6 @@ confirms the key never leaks into the admin-users table afterward.
 import functools
 import http.server
 import os
-import re
 import socket
 import threading
 import time
@@ -29,6 +28,7 @@ sync_playwright = playwright_sync_api.sync_playwright
 import uvicorn
 
 from app.main import app as fastapi_app
+from frontend_serving import write_page_with_api_override
 
 CHROMIUM_EXECUTABLE_PATH = os.environ.get(
     "CHROMIUM_EXECUTABLE_PATH", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
@@ -71,11 +71,9 @@ def admin_page_server(api_server, tmp_path_factory):
     the full rationale (port 5500 specifically, byte-identical patched
     copy, never touching frontend/admin.html itself)."""
     directory = tmp_path_factory.mktemp("platform_admin_dashboard")
-    original = ADMIN_HTML_PATH.read_text()
-    api_base_pattern = re.compile(r'const API_BASE = "[^"]*";')
-    assert api_base_pattern.search(original), "admin.html's API_BASE constant line has changed — update this test's patch"
-    patched = api_base_pattern.sub(f'const API_BASE = "{api_server}";', original, count=1)
-    (directory / "admin.html").write_text(patched)
+    # Staging configuration: the API base comes from js/jantar-env.js,
+    # overridable on localhost only (see tests/frontend_serving.py).
+    write_page_with_api_override(directory, ADMIN_HTML_PATH.name, api_server)
 
     port = 5500
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))

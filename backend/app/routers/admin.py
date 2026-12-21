@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from .. import models, schemas
+from .. import config, models, schemas
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
 from ..roles import BILLING_MANAGE, BILLING_VIEW, RESTAURANT_MANAGE, RESTAURANT_VIEW
@@ -770,4 +770,8 @@ def create_checkout_session(
     require_restaurant_access(restaurant_id, db, current_admin, permission=BILLING_MANAGE)
 
     token = issue_checkout_token(restaurant_id)
-    return schemas.CheckoutSessionOut(checkout_token=token)
+    return schemas.CheckoutSessionOut(
+        checkout_token=token,
+        price_ids=dict(config.PADDLE_PRICE_IDS),
+        paddle_environment=config.PADDLE_ENVIRONMENT,
+    )

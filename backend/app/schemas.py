@@ -423,8 +423,15 @@ class CheckoutSessionOut(BaseModel):
     customData.checkout_token (see frontend/admin.html); it never
     decodes or inspects it. Deliberately exposes nothing else: not the
     signing secret, not a raw restaurant_id, not any Subscription data.
+
+    price_ids / paddle_environment (staging configuration): the public,
+    non-secret Paddle price ids for this backend's Paddle environment,
+    so the dashboard never hard-codes live prices, and refuses to open a
+    checkout whose environment differs from the page's own.
     """
     checkout_token: str
+    price_ids: dict[str, str]
+    paddle_environment: str
 
 
 # --- WhatsApp number mapping (Stage 3 Step 6B) ---
@@ -722,6 +729,9 @@ class StartCheckoutOut(BaseModel):
     price_id: str
     plan_code: PlanCode
     customer_email: str
+    # "production" or "sandbox": the page refuses to open a checkout if
+    # its own Paddle environment differs (staging configuration).
+    paddle_environment: str
 
 
 class ActivationPreviewOut(BaseModel):

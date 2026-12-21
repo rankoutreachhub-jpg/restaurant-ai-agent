@@ -79,15 +79,15 @@ from .signup_tokens import hash_token, normalize_presented_token
 
 logger = logging.getLogger(__name__)
 
-# The three real, live Paddle monthly price ids (see frontend/pricing.html
-# and backend/tests/test_frontend_static_pages.py) mapped to this
-# platform's own plan codes. Deliberately the only price ids this module
-# will ever map — an id not in this dict is logged, never guessed at
-# (see _map_price_id_to_plan_code).
+# The configured Paddle monthly price ids for this backend's Paddle
+# environment (app/config.py: the three real, live prices by default;
+# the sandbox account's own prices when PADDLE_ENVIRONMENT=sandbox)
+# mapped to this platform's own plan codes. Deliberately the only price
+# ids this module will ever map — an id not in this dict (including a
+# live price id seen by a sandbox backend, or vice versa) is logged,
+# never guessed at (see _map_price_id_to_plan_code).
 PADDLE_PRICE_ID_TO_PLAN_CODE: dict[str, PlanCode] = {
-    "pri_01m2gvtqa1h6ecyq45nt61wkk8": "starter",
-    "pri_01m2gw4307t3zt670b86mfzs5d": "growth",
-    "pri_01m2gw98h023yskcr1cfw3qhw6": "pro",
+    price_id: plan for plan, price_id in config.PADDLE_PRICE_IDS.items()
 }
 
 # Paddle's own subscription-status vocabulary (Paddle Billing API) mapped

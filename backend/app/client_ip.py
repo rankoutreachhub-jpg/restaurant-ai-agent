@@ -25,6 +25,15 @@ by a proxy we trust, so:
 This composes safely with uvicorn's own --forwarded-allow-ips handling: if
 uvicorn already rewrote the peer to the real client, that address is not
 in TRUSTED_PROXY_CIDRS, so it is used as-is.
+
+X-Real-IP (and Forwarded, CF-Connecting-IP, True-Client-IP, ...) are
+NEVER read. Railway's staff recommend X-Real-IP, but Railway publishes no
+edge address ranges to prove a request really passed its edge, does not
+guarantee the header contractually, reports it as wrong behind its CDN
+layer, and private-network callers bypass the edge entirely. Trusting it
+would let any caller pick its own rate-limit key, so on Railway the
+fail-safe behaviour (one shared per-IP bucket) is kept deliberately —
+see backend/.env.example, "Client IP behind a reverse proxy".
 """
 
 import ipaddress

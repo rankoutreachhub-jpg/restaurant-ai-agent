@@ -5,10 +5,12 @@
  *
  * API host: session cookies are __Host- cookies set by the API host and
  * sent only same-site (SameSite=Lax), so the pages must call the API on
- * the SAME SITE as the page: https://api.jantarai.com in production
- * (requires that custom domain to be configured), or the same hostname on
- * port 8000 when developing on localhost. window.JANTAR_API_BASE, if set
- * before this script loads, overrides that (used by automated tests).
+ * the SAME SITE as the page. The host comes ONLY from js/jantar-env.js
+ * (loaded first): https://api.jantarai.com in production (requires that
+ * custom domain to be configured), https://api-staging.jantarai.com on
+ * staging, port 8000 on localhost (where window.JANTAR_API_BASE may
+ * override it for automated tests). On any other host there is no API:
+ * every request fails locally without sending anything.
  *
  * Tokens from emailed links arrive in the URL FRAGMENT (#token=...), which
  * browsers never send to any server. takeFragmentToken() reads it and
@@ -30,16 +32,10 @@
 (function () {
   "use strict";
 
-  function resolveBase() {
-    if (window.JANTAR_API_BASE) return String(window.JANTAR_API_BASE).replace(/\/+$/, "");
-    var host = window.location.hostname;
-    if (host === "localhost" || host === "127.0.0.1") {
-      return window.location.protocol + "//" + host + ":8000";
-    }
-    return "https://api.jantarai.com";
-  }
-
-  var base = resolveBase();
+  // null when js/jantar-env.js is missing or this host is not a known
+  // Jantar environment: fail closed rather than guess a backend.
+  var base = window.JantarEnv ? window.JantarEnv.apiBase : null;
+  var NOT_CONFIGURED = "This site is not connected to the Jantar AI service.";
   var csrfToken = "";
 
   function getCsrf() {
@@ -53,6 +49,7 @@
   // Asks the API for the CSRF token bound to the current session (the
   // value of its own host-only CSRF cookie). Returns "" when not signed in.
   async function refreshCsrf() {
+    if (!base) { setCsrf(""); return ""; }
     try {
       var response = await fetch(base + "/auth/csrf", {
         credentials: "include", cache: "no-store", referrerPolicy: "no-referrer"
@@ -83,6 +80,7 @@
     var headers = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (options.csrf && method !== "GET") headers["X-CSRF-Token"] = getCsrf();
+    if (!base) return { ok: false, status: 0, data: null, message: NOT_CONFIGURED };
     var response;
     try {
       response = await fetch(base + path, {

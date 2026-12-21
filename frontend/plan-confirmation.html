@@ -35,19 +35,19 @@
 </main>
 
 <script src="/api/paddle-config.js"></script>
+<script src="js/jantar-env.js"></script>
 <script src="js/jantar-api.js"></script>
 <script>
 "use strict";
 (function () {
-  // The live Paddle client-side token comes from the /api/paddle-config.js
-  // Vercel function (see pricing.html) — it is public by Paddle's design,
-  // not a secret. The signed checkout_token sent as customData is issued
-  // by our backend per click; the plan actually granted is decided by our
-  // backend from the price Paddle reports in its verified webhook.
-  var PADDLE_CLIENT_TOKEN = window.PADDLE_CLIENT_TOKEN || "";
-  if (window.Paddle && PADDLE_CLIENT_TOKEN) {
-    Paddle.Initialize({ token: PADDLE_CLIENT_TOKEN });
-  }
+  // The Paddle client-side token and its environment come from the
+  // /api/paddle-config.js Vercel function (see pricing.html) — public by
+  // Paddle's design, not a secret. js/jantar-env.js initialises Paddle.js
+  // only when token, environment and this page's own environment agree.
+  // The signed checkout_token sent as customData is issued by our backend
+  // per click; the plan actually granted is decided by our backend from
+  // the price Paddle reports in its verified webhook.
+  JantarEnv.initPaddle();
 
   var signup = null;
   try { signup = JSON.parse(sessionStorage.getItem("jantar_signup") || "null"); } catch (e) { signup = null; }
@@ -95,7 +95,7 @@
     JantarApi.show(status, "");
     var selected = container.querySelector('input[name="plan"]:checked');
     if (!selected) { JantarApi.show(status, "Please choose a plan."); return; }
-    if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !PADDLE_CLIENT_TOKEN) {
+    if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !JantarEnv.initPaddle().ok) {
       JantarApi.show(status, "Secure checkout couldn't load. Please disable any ad-blocker for this page and try again.");
       return;
     }
@@ -108,6 +108,12 @@
     button.disabled = false;
     button.textContent = "Continue to secure checkout";
     if (!result.ok) { JantarApi.show(status, result.message); return; }
+    // The backend's Paddle environment must match this page's: a sandbox
+    // price must never open in a live checkout, or vice versa.
+    if (!JantarEnv.checkoutAllowed(result.data.paddle_environment)) {
+      JantarApi.show(status, "Checkout is not available on this site right now. Please contact support.");
+      return;
+    }
 
     Paddle.Checkout.open({
       items: [{ priceId: result.data.price_id, quantity: 1 }],

@@ -41,7 +41,11 @@ def test_scoped_admin_can_start_checkout_for_its_own_granted_restaurant(
     response = client.post(_checkout_session_url(second_restaurant), headers=headers)
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"checkout_token"}
+    # Only the opaque token plus the public, non-secret Paddle price ids and
+    # environment (staging configuration) — never a restaurant_id or secret.
+    assert set(body.keys()) == {"checkout_token", "price_ids", "paddle_environment"}
+    assert body["paddle_environment"] == "production"
+    assert body["price_ids"] == config.LIVE_PADDLE_PRICE_IDS
     assert verify_checkout_token(body["checkout_token"]) == second_restaurant
 
 

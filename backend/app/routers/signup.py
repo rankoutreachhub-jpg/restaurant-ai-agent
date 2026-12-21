@@ -74,7 +74,9 @@ router = APIRouter(prefix="/signup", tags=["Signup"])
 
 CHECKOUT_ACCESS_TTL = timedelta(hours=24)
 PLAN_CODE_TO_PADDLE_PRICE_ID = {plan: price for price, plan in PADDLE_PRICE_ID_TO_PLAN_CODE.items()}
-assert set(PLAN_CODE_TO_PADDLE_PRICE_ID) == set(PLAN_CODES)
+# Empty only when the Paddle configuration is invalid, in which case
+# validate_config() has already refused to start the server.
+assert not PLAN_CODE_TO_PADDLE_PRICE_ID or set(PLAN_CODE_TO_PADDLE_PRICE_ID) == set(PLAN_CODES)
 
 _SIGNUP_ACCEPTED = (
     "Thanks! If this email address can receive mail, a verification link is on its way. "
@@ -359,6 +361,7 @@ def start_checkout(restaurant_id: int, data: schemas.StartCheckoutRequest, db: S
         price_id=PLAN_CODE_TO_PADDLE_PRICE_ID[data.plan_code],
         plan_code=data.plan_code,
         customer_email=row.owner_email,
+        paddle_environment=config.PADDLE_ENVIRONMENT,
     )
 
 

@@ -17,6 +17,7 @@ terminal every session. This file fixes that by:
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
@@ -233,6 +234,60 @@ PADDLE_WEBHOOK_SECRET = os.getenv("PADDLE_WEBHOOK_SECRET", "").strip()
 # PADDLE_WEBHOOK_SECRET: left unset, app/paddle_checkout_tokens.py simply
 # never issues or verifies a valid token, so nothing trusts a forged one.
 PADDLE_CHECKOUT_TOKEN_SECRET = os.getenv("PADDLE_CHECKOUT_TOKEN_SECRET", "").strip()
+
+# --- Paddle environment and price ids (staging configuration) ---
+# PADDLE_ENVIRONMENT selects which Paddle account this backend works with:
+# "production" (the default — unchanged behaviour) or "sandbox" (staging
+# only: test payments, never real money). It must match the Paddle
+# webhook secret and the frontend's Paddle environment; the backend
+# reports it to the checkout pages, which refuse to open a checkout if
+# the two disagree.
+#
+# Price ids map Paddle prices to this platform's plans. In production
+# they default to the three real, live monthly prices (unchanged). In
+# sandbox there are NO defaults: all three PADDLE_PRICE_ID_* variables
+# must be set to the sandbox account's own price ids, distinct, and none
+# may be a live price id — otherwise the server refuses to start rather
+# than charging (or mis-mapping) against the wrong Paddle account.
+PADDLE_ENVIRONMENTS = ("production", "sandbox")
+LIVE_PADDLE_PRICE_IDS = {
+    "starter": "pri_01m2gvtqa1h6ecyq45nt61wkk8",
+    "growth": "pri_01m2gw4307t3zt670b86mfzs5d",
+    "pro": "pri_01m2gw98h023yskcr1cfw3qhw6",
+}
+_PRICE_ID_RE = re.compile(r"^pri_[a-z0-9]{26}$")
+
+
+def resolve_paddle_price_ids(environment, environ):
+    """Pure function (unit-tested): returns (price_ids, problems).
+    price_ids is {} whenever there is any problem, so nothing can map or
+    charge against a half-valid configuration."""
+    problems = []
+    if environment not in PADDLE_ENVIRONMENTS:
+        return {}, [f"PADDLE_ENVIRONMENT must be one of {', '.join(PADDLE_ENVIRONMENTS)} (got {environment!r})."]
+    ids = {}
+    for plan, live_id in LIVE_PADDLE_PRICE_IDS.items():
+        name = f"PADDLE_PRICE_ID_{plan.upper()}"
+        value = (environ.get(name) or "").strip()
+        if not value:
+            if environment == "sandbox":
+                problems.append(f"{name} is required when PADDLE_ENVIRONMENT=sandbox (use the sandbox account's price id).")
+                continue
+            value = live_id
+        if not _PRICE_ID_RE.match(value):
+            problems.append(f"{name} is not a valid Paddle price id (expected pri_ followed by 26 lowercase letters/digits).")
+            continue
+        if environment == "sandbox" and value in LIVE_PADDLE_PRICE_IDS.values():
+            problems.append(f"{name} is a LIVE price id, but PADDLE_ENVIRONMENT=sandbox.")
+            continue
+        ids[plan] = value
+    if not problems and len(set(ids.values())) != len(ids):
+        problems.append("PADDLE_PRICE_ID_STARTER, _GROWTH and _PRO must all be different.")
+    return ({} if problems else ids), problems
+
+
+PADDLE_ENVIRONMENT = os.getenv("PADDLE_ENVIRONMENT", "production").strip().lower() or "production"
+PADDLE_PRICE_IDS, PADDLE_CONFIG_PROBLEMS = resolve_paddle_price_ids(PADDLE_ENVIRONMENT, os.environ)
 
 # --- Self-service signup / account activation (Jantar AI Phase 1) ---
 # Server-side secret from which each activation link's token is derived:
@@ -452,6 +507,12 @@ def validate_config():
             "WARNING: ACTIVATION_TOKEN_SECRET is shorter than 32 characters. "
             "Use a long, randomly generated secret."
         )
+
+    # Paddle environment / price ids: a wrong account or a half-configured
+    # sandbox must stop the server, never run against the wrong prices.
+    problems.extend(PADDLE_CONFIG_PROBLEMS)
+    if PADDLE_ENVIRONMENT == "sandbox" and not PADDLE_CONFIG_PROBLEMS:
+        print("NOTE: PADDLE_ENVIRONMENT=sandbox — Paddle test payments only (staging).")
 
     if problems:
         print("\n" + "=" * 70)

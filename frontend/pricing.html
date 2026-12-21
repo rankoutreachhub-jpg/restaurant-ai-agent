@@ -306,65 +306,50 @@
 </div>
 
 <script src="/api/paddle-config.js"></script>
+<script src="js/jantar-env.js"></script>
 <script>
 "use strict";
 
 // =========================================================
 // Paddle checkout configuration
 // =========================================================
-// The live Paddle client-side token is NEVER committed to Git. It is
-// supplied at runtime by the /api/paddle-config.js Vercel serverless
-// function (see frontend/api/paddle-config.js), which reads it from the
-// PADDLE_CLIENT_TOKEN environment variable configured directly in the
-// Vercel project (Project Settings > Environment Variables) and sets
-// window.PADDLE_CLIENT_TOKEN before this script tag runs. A Paddle
-// client-side token is designed by Paddle to be used in frontend code
-// (see https://developer.paddle.com/build/transactions/user-client-tokens)
-// — it is not a secret API key and must never be confused with one; no
-// server-side Paddle API key/secret belongs anywhere in this file.
-var PADDLE_CLIENT_TOKEN = window.PADDLE_CLIENT_TOKEN || "";
-
-//   PADDLE_PRICE_IDS — Paddle Dashboard > Catalog > Products > (each
-//                      product's) Prices tab — the id of each plan's
-//                      existing MONTHLY price (starts "pri_"), not the
-//                      product id (starts "pro_"). Do not create new
-//                      products/prices here; these must reference the
-//                      ones that already exist in the live account.
-// Real, live Paddle monthly price ids for the three approved plans —
-// these reference existing Paddle prices; nothing is created here.
-var PADDLE_PRICE_IDS = {
-  starter: "pri_01m2gvtqa1h6ecyq45nt61wkk8",
-  growth: "pri_01m2gw4307t3zt670b86mfzs5d",
-  pro: "pri_01m2gw98h023yskcr1cfw3qhw6"
-};
-
-// Paddle.js (loaded in <head>) exposes window.Paddle once it has
-// finished loading. No Paddle.Environment.set(...) call is made here —
-// that call is only for sandbox testing; a live client token always
-// checks out against the live Paddle account by default.
-if (window.Paddle && PADDLE_CLIENT_TOKEN) {
-  Paddle.Initialize({ token: PADDLE_CLIENT_TOKEN });
-}
+// Nothing Paddle-specific is hard-coded here. The /api/paddle-config.js
+// Vercel serverless function (see frontend/api/paddle-config.js) supplies,
+// from the Vercel project's environment variables:
+//   - the Paddle CLIENT-SIDE token (public by Paddle's design — see
+//     https://developer.paddle.com/build/transactions/user-client-tokens —
+//     never a server-side API key, none of which belongs in this file),
+//   - its Paddle environment ("production" by default, "sandbox" on
+//     staging), and
+//   - the three monthly price ids for that environment (the real, live
+//     prices by default in production; the sandbox account's own prices
+//     on staging, with no live fallback).
+// js/jantar-env.js initialises Paddle.js only when the token, its
+// environment and this page's own environment all agree, and calls
+// Paddle.Environment.set("sandbox") only for sandbox.
+var PADDLE_PRICE_IDS = window.JantarEnv.paddlePriceIds();
+window.JantarEnv.initPaddle();
 
 function startPaddleCheckout(planKey) {
   var errorEl = document.getElementById("checkout-error");
   errorEl.classList.remove("visible");
 
-  if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !PADDLE_CLIENT_TOKEN) {
+  var priceId = PADDLE_PRICE_IDS ? PADDLE_PRICE_IDS[planKey] : null;
+  if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !window.JantarEnv.initPaddle().ok || !priceId) {
     // Most likely an ad-blocker/privacy extension blocked paddle.js, the
-    // network request for it failed, or the runtime config endpoint has
-    // not supplied a live token yet -- fail visibly, never silently,
-    // and never pretend a checkout happened.
+    // network request for it failed, the runtime config endpoint has not
+    // supplied a token or price ids for this environment yet, or the
+    // token/environment don't match this site -- fail visibly, never
+    // silently, and never pretend a checkout happened.
     errorEl.classList.add("visible");
     return;
   }
 
-  var priceId = PADDLE_PRICE_IDS[planKey];
   Paddle.Checkout.open({
     items: [{ priceId: priceId, quantity: 1 }],
     settings: {
       displayMode: "overlay",
-      successUrl: "https://jantarai.com/checkout-success.html"
+      successUrl: window.JantarEnv.siteOrigin + "/checkout-success.html"
     }
   });
 }

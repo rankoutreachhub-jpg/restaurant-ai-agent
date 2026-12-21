@@ -100,15 +100,17 @@ def test_pricing_page_initializes_paddle_with_a_client_side_token_variable():
     at runtime from /api/paddle-config.js (see the dedicated tests
     below). This test checks the INTEGRATION is wired correctly."""
     content = _read("pricing.html")
-    assert "var PADDLE_CLIENT_TOKEN = " in content
-    assert "Paddle.Initialize({ token: PADDLE_CLIENT_TOKEN })" in content
+    # Staging configuration: initialisation goes through js/jantar-env.js,
+    # which checks the token/environment match before Paddle.Initialize.
+    assert "window.JantarEnv.initPaddle();" in content
+    assert "window.Paddle.Initialize({ token: token });" in _read("js/jantar-env.js")
 
 
 def test_pricing_page_maps_each_plan_to_its_own_price_id_variable():
     content = _read("pricing.html")
-    assert "var PADDLE_PRICE_IDS = {" in content
-    for plan in ("starter", "growth", "pro"):
-        assert f"{plan}: \"pri_" in content, f"expected a pri_-prefixed price id for {plan!r}"
+    # Price ids come from the runtime config for this environment.
+    assert "var PADDLE_PRICE_IDS = window.JantarEnv.paddlePriceIds();" in content
+    assert "PADDLE_PRICE_IDS[planKey]" in content
 
 
 # The real, live Paddle monthly price ids for the three approved plans --
@@ -121,17 +123,19 @@ REAL_PADDLE_PRICE_IDS = {
 }
 
 
-def test_pricing_page_uses_the_exact_real_live_price_ids_not_placeholders():
-    content = _read("pricing.html")
-    # The old per-plan price-id placeholders must be gone -- only the
-    # separate, intentionally-still-unfilled client TOKEN placeholder
-    # (checked by its own test below) is expected to remain.
-    for stale_placeholder in (
-        "STARTER_MONTHLY_PRICE_ID", "GROWTH_MONTHLY_PRICE_ID", "PRO_MONTHLY_PRICE_ID",
-    ):
-        assert stale_placeholder not in content
+def test_live_price_ids_are_the_production_defaults_and_not_hardcoded_in_pages():
+    """Staging configuration: the exact real live price ids stay the
+    PRODUCTION defaults (frontend runtime config and backend config), and
+    no page hard-codes a price id any more."""
+    config_js = _read("api/paddle-config.js")
     for plan, price_id in REAL_PADDLE_PRICE_IDS.items():
-        assert f'{plan}: "{price_id}"' in content, f"expected {plan}'s exact real price id in pricing.html"
+        assert f'{plan}: "{price_id}"' in config_js, f"expected {plan}'s live price id as the production default"
+    from app import config
+    assert config.LIVE_PADDLE_PRICE_IDS == REAL_PADDLE_PRICE_IDS
+    assert config.PADDLE_ENVIRONMENT == "production"
+    assert config.PADDLE_PRICE_IDS == REAL_PADDLE_PRICE_IDS
+    for page in ("pricing.html", "admin.html", "plan-confirmation.html"):
+        assert "pri_" not in _read(page), f"{page} must not hard-code a Paddle price id"
     assert len(set(REAL_PADDLE_PRICE_IDS.values())) == 3, "each plan must have a distinct price id"
 
 
@@ -144,9 +148,10 @@ def test_pricing_page_fetches_the_live_client_token_at_runtime_not_from_git():
     content = _read("pricing.html")
     assert '<script src="/api/paddle-config.js"></script>' in content
     assert content.index('<script src="/api/paddle-config.js"></script>') < content.index(
-        "Paddle.Initialize({ token: PADDLE_CLIENT_TOKEN })"
-    ), "the runtime-config script must load before Paddle.Initialize is called"
-    assert "var PADDLE_CLIENT_TOKEN = window.PADDLE_CLIENT_TOKEN" in content
+        '<script src="js/jantar-env.js"></script>'
+    ) < content.index("window.JantarEnv.initPaddle();"), (
+        "the runtime config and environment scripts must load before Paddle is initialised"
+    )
     # No hardcoded, real-looking or placeholder live token literal anywhere.
     assert "live_" not in content
 
@@ -158,7 +163,8 @@ def test_pricing_page_paddle_config_endpoint_reads_env_var_and_hardcodes_nothing
     never hardcode a token value, and never touch a server-side Paddle
     API key/secret."""
     content = _read("api/paddle-config.js")
-    assert "process.env.PADDLE_CLIENT_TOKEN" in content
+    assert "resolveConfig(process.env)" in content
+    assert "env.PADDLE_CLIENT_TOKEN" in content
     assert "live_" not in content
     assert "PADDLE_API_KEY" not in content
     assert "PADDLE_SECRET" not in content
@@ -175,7 +181,9 @@ def test_pricing_page_checkout_opens_in_overlay_mode_for_the_selected_price():
 
 def test_pricing_page_checkout_redirects_to_the_real_success_page():
     content = _read("pricing.html")
-    assert 'successUrl: "https://jantarai.com/checkout-success.html"' in content
+    assert 'successUrl: window.JantarEnv.siteOrigin + "/checkout-success.html"' in content
+    # Production keeps exactly the same success URL as before.
+    assert 'siteOrigin: "https://jantarai.com"' in _read("js/jantar-env.js")
 
 
 def test_pricing_page_never_configures_a_trial_or_annual_billing_cycle():
@@ -543,10 +551,12 @@ def test_demo_page_exists_and_preserves_chat_mechanics():
     for expected in (
         'id="messages"', 'id="user-input"', 'id="send-btn"', 'id="chat-header"',
         "The Kings Arms", "Typing...",
-        'const API_URL = "https://restaurant-ai-agent-production-834f.up.railway.app/chat"',
+        'const API_URL = window.JantarEnv.directApiBase ? window.JantarEnv.directApiBase + "/chat" : null;',
         "restaurant_id: 1",
     ):
         assert expected in content, f"expected {expected!r} to survive the move to demo.html"
+    # Production still talks to the same backend (staging configuration).
+    assert 'directApiBase: "https://restaurant-ai-agent-production-834f.up.railway.app"' in _read("js/jantar-env.js")
 
 
 def test_demo_page_has_the_honest_demo_banner():

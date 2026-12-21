@@ -375,31 +375,30 @@
 </div>
 
 <script src="/api/paddle-config.js"></script>
+<script src="js/jantar-env.js"></script>
 <script src="js/jantar-api.js"></script>
 <script>
 "use strict";
 
 // Jantar SaaS Phase 4.1 (authenticated Paddle checkout association) --
-// same runtime-config mechanism as frontend/pricing.html: the live
-// Paddle client-side token is never committed to Git. It's supplied at
-// runtime by /api/paddle-config.js (loaded above), which sets
-// window.PADDLE_CLIENT_TOKEN before this script tag runs -- see that
-// file and frontend/pricing.html for the full explanation. A Paddle
-// client-side token is safe in frontend code by design; it is not a
-// secret API key.
-var PADDLE_CLIENT_TOKEN = window.PADDLE_CLIENT_TOKEN || "";
-if (window.Paddle && PADDLE_CLIENT_TOKEN) {
-  Paddle.Initialize({ token: PADDLE_CLIENT_TOKEN });
-}
+// same runtime-config mechanism as frontend/pricing.html: the Paddle
+// client-side token is never committed to Git. It's supplied at runtime
+// by /api/paddle-config.js (loaded above) with its Paddle environment;
+// js/jantar-env.js initialises Paddle.js only if the token, that
+// environment and this page's own environment all agree (production
+// <-> live token, staging <-> sandbox token). A Paddle client-side
+// token is safe in frontend code by design; it is not a secret API key.
+window.JantarEnv.initPaddle();
 
 // ---------------------------------------------------------------
 // Auth / API helper
 // ---------------------------------------------------------------
 
-// Same convention as frontend/index.html: this is a plain static file
-// (no build step, often opened directly as file://), so relative fetch
-// paths won't reach the backend — the origin has to be spelled out.
-const API_BASE = "https://restaurant-ai-agent-production-834f.up.railway.app";
+// API-key dashboard endpoint, widget embed snippet and preview. Fixed per
+// environment by js/jantar-env.js: production keeps its existing Railway
+// URL (also when this file is opened directly as file://), staging uses
+// the staging API, and any other host gets null (nothing is sent).
+const API_BASE = window.JantarEnv.directApiBase;
 
 // Phase 1: owners who signed in with email + password (login.html /
 // activate.html) use a revocable session cookie instead of an API key.
@@ -519,6 +518,9 @@ function signOut(message) {
 // matter what actually went wrong, which is unworkable when DevTools/
 // the Network tab isn't available to see the real response.
 async function trySignIn(key) {
+  if (!API_BASE) {
+    return { ok: false, detail: "This site is not connected to the Jantar AI service." };
+  }
   adminKey = key;
   let response;
   try {
@@ -1239,11 +1241,9 @@ function showWidgetPreview(widgetKey) {
 // Same three real, live Paddle monthly price ids as frontend/pricing.html
 // (see that file and app/paddle_webhooks.py:PADDLE_PRICE_ID_TO_PLAN_CODE
 // on the backend) -- referenced here only, never created or modified.
-const ADMIN_PADDLE_PRICE_IDS = {
-  starter: "pri_01m2gvtqa1h6ecyq45nt61wkk8",
-  growth: "pri_01m2gw4307t3zt670b86mfzs5d",
-  pro: "pri_01m2gw98h023yskcr1cfw3qhw6"
-};
+// Price ids are NOT hard-coded here: the checkout-session response
+// supplies the backend's configured ids for its own Paddle environment
+// (live prices in production, sandbox prices on staging).
 const ADMIN_PLAN_DISPLAY = { starter: "Starter — $39/month", growth: "Growth — $79/month", pro: "Pro — $149/month" };
 
 // Set true for exactly one Subscription-tab render right after a Paddle
@@ -1271,7 +1271,7 @@ async function loadSubscriptionTab() {
     : "";
   showBillingUpdatedNotice = false;
 
-  const upgradeButtonsHtml = Object.keys(ADMIN_PADDLE_PRICE_IDS).map(planKey => {
+  const upgradeButtonsHtml = Object.keys(ADMIN_PLAN_DISPLAY).map(planKey => {
     const isCurrent = planKey === s.plan_code;
     return isCurrent
       ? `<button disabled>${escapeHtml(ADMIN_PLAN_DISPLAY[planKey])} — Current plan</button>`
@@ -1310,7 +1310,7 @@ async function startAdminPaddleCheckout(planKey) {
   const errorEl = document.getElementById("subscription-checkout-error");
   if (errorEl) errorEl.classList.remove("visible");
 
-  if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !PADDLE_CLIENT_TOKEN) {
+  if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !window.JantarEnv.initPaddle().ok) {
     // Same graceful-fallback stance as frontend/pricing.html -- an
     // ad-blocker/privacy extension blocking paddle.js, the network
     // request for it failing, or the runtime config endpoint not
@@ -1333,7 +1333,13 @@ async function startAdminPaddleCheckout(planKey) {
     return;
   }
   if (!response.ok) { showGlobalError(await describeError(response, "Could not start checkout.")); return; }
-  const { checkout_token } = await response.json();
+  const { checkout_token, price_ids, paddle_environment } = await response.json();
+  // Never open a checkout against a different Paddle environment than
+  // this page's (e.g. a sandbox backend behind a production page).
+  if (!window.JantarEnv.checkoutAllowed(paddle_environment) || !price_ids || !price_ids[planKey]) {
+    if (errorEl) errorEl.classList.add("visible");
+    return;
+  }
 
   // customData carries ONLY the signed, opaque checkout_token -- NEVER a
   // raw restaurant_id, which a tampered/modified browser request could
@@ -1342,7 +1348,7 @@ async function startAdminPaddleCheckout(planKey) {
   // webhook verifies this token before trusting the restaurant_id
   // embedded inside it.
   Paddle.Checkout.open({
-    items: [{ priceId: ADMIN_PADDLE_PRICE_IDS[planKey], quantity: 1 }],
+    items: [{ priceId: price_ids[planKey], quantity: 1 }],
     customData: { checkout_token: checkout_token },
     settings: {
       displayMode: "overlay",
@@ -1622,7 +1628,7 @@ async function updateRestaurantSubscription(restaurantId) {
 // session. A failure (not signed in, API host unreachable) simply leaves
 // the sign-in screen showing — it never signs anything out.
 async function tryResumeSession() {
-  if (!window.JantarApi) return;
+  if (!window.JantarApi || !window.JantarApi.base) return;
   let response;
   try {
     response = await fetch(window.JantarApi.base + "/admin/me", { credentials: "include" });
