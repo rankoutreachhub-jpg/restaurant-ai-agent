@@ -3,30 +3,44 @@ Platform-level admin endpoints (Stage 3 Step 3 — multi-tenant
 authorization): onboarding restaurants and issuing/managing
 restaurant-scoped admin keys.
 
-Every route here requires the platform superadmin key (ADMIN_API_KEY /
-ADMIN_API_KEY_PREVIOUS, see app/auth.py) — a restaurant-scoped admin
-key, no matter how many restaurants it's scoped to, is never accepted
-here. This is what stops a restaurant admin from creating other admin
-users or granting themselves access to a restaurant they don't already
-have.
+Every write route here requires a platform super admin — the
+ADMIN_API_KEY / ADMIN_API_KEY_PREVIOUS key (see app/auth.py), or a
+session-authenticated user whose AdminUser.platform_role is
+"super_admin". A platform support admin may use the read-only (GET)
+routes only. A restaurant-scoped user, whatever their role and however
+many restaurants they hold, is never accepted here (403). This is what
+stops a restaurant user from creating other admin users, assigning
+roles, or granting themselves access to a restaurant they don't already
+have. The method-based split is enforced once, router-wide, by
+app/auth.py:require_platform_access, so a future write route cannot be
+accidentally exposed to support admins.
 
 Plaintext admin-user API keys are only ever present in the response
 body of the create and rotate-key endpoints below, exactly once each —
 see app/admin_keys.py for why only a hash is stored, and app/models.py
 (AdminUser) for the storage shape.
+
+Every write here also records an AuditEvent (app/audit.py) in the same
+transaction — the platform-level audit trail.
 """
 
 import logging
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
+from ..account_provisioning import attempt_activation_send_in_new_session, request_activation_resend
 from ..admin_keys import generate_key
-from ..auth import AdminIdentity, require_superadmin
+from ..audit import record_audit_event
+from ..auth import AdminIdentity, get_current_admin, require_platform_access
 from ..database import get_db
 from ..onboarding_status import compute_restaurant_onboarding_status
+
+from ..paddle_webhooks import event_payload, reconcile_unassociated_event, restaurant_indicated_by_event
 from ..rate_limit import admin_rate_limiter
+from ..sessions import revoke_all_sessions
 from ..subscription_enforcement import (
     check_admin_user_quota,
     check_whatsapp_allowed,
@@ -40,7 +54,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/admin/platform",
     tags=["Admin - Platform"],
-    dependencies=[Depends(admin_rate_limiter), Depends(require_superadmin)],
+    dependencies=[Depends(admin_rate_limiter), Depends(require_platform_access)],
 )
 
 
@@ -50,8 +64,13 @@ def _admin_user_out(admin_user: models.AdminUser) -> dict:
         "label": admin_user.label,
         "is_active": admin_user.is_active,
         "created_at": admin_user.created_at,
+        "email": admin_user.email,
         "restaurant_ids": sorted(
             access.restaurant_id for access in admin_user.restaurant_access
+        ),
+        "restaurant_access": sorted(
+            ({"restaurant_id": a.restaurant_id, "role": a.role} for a in admin_user.restaurant_access),
+            key=lambda item: item["restaurant_id"],
         ),
     }
 
@@ -79,7 +98,11 @@ def _get_restaurant_or_404(db: Session, restaurant_id: int) -> models.Restaurant
 # =========================================================
 
 @router.post("/restaurants", status_code=201)
-def create_restaurant(data: schemas.RestaurantCreate, db: Session = Depends(get_db)):
+def create_restaurant(
+    data: schemas.RestaurantCreate,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
     restaurant = models.Restaurant(
         name=data.name,
         address=data.address,
@@ -122,6 +145,8 @@ def create_restaurant(data: schemas.RestaurantCreate, db: Session = Depends(get_
         is_active=False,
     )
     db.add(widget_config)
+
+    record_audit_event(db, "platform.restaurant_created", actor=current_admin, restaurant_id=restaurant.id)
 
     db.commit()
     db.refresh(restaurant)
@@ -220,7 +245,10 @@ def get_restaurant_onboarding_status(restaurant_id: int, db: Session = Depends(g
     status_code=201,
 )
 def set_whatsapp_number(
-    restaurant_id: int, data: schemas.WhatsAppNumberCreate, db: Session = Depends(get_db)
+    restaurant_id: int,
+    data: schemas.WhatsAppNumberCreate,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
 ):
     """
     Creates or replaces the ONE WhatsApp number mapping for this
@@ -266,6 +294,7 @@ def set_whatsapp_number(
         )
         db.add(mapping)
 
+    record_audit_event(db, "platform.whatsapp_number_mapped", actor=current_admin, restaurant_id=restaurant_id)
     db.commit()
     db.refresh(mapping)
 
@@ -274,7 +303,11 @@ def set_whatsapp_number(
 
 
 @router.delete("/restaurants/{restaurant_id}/whatsapp-number")
-def delete_whatsapp_number(restaurant_id: int, db: Session = Depends(get_db)):
+def delete_whatsapp_number(
+    restaurant_id: int,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
     _get_restaurant_or_404(db, restaurant_id)
 
     mapping = (
@@ -284,6 +317,7 @@ def delete_whatsapp_number(restaurant_id: int, db: Session = Depends(get_db)):
     )
     if mapping:
         db.delete(mapping)
+        record_audit_event(db, "platform.whatsapp_number_unmapped", actor=current_admin, restaurant_id=restaurant_id)
         db.commit()
         logger.info("WhatsApp number unmapped (restaurant_id=%s)", restaurant_id)
         return {"message": "WhatsApp number mapping removed"}
@@ -296,7 +330,11 @@ def delete_whatsapp_number(restaurant_id: int, db: Session = Depends(get_db)):
 # =========================================================
 
 @router.post("/admin-users", response_model=schemas.AdminUserCreateOut, status_code=201)
-def create_admin_user(data: schemas.AdminUserCreate, db: Session = Depends(get_db)):
+def create_admin_user(
+    data: schemas.AdminUserCreate,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
     # Validate every requested restaurant_id exists before creating
     # anything, so we never partially create an admin user with a
     # dangling/nonexistent grant.
@@ -316,8 +354,18 @@ def create_admin_user(data: schemas.AdminUserCreate, db: Session = Depends(get_d
     db.flush()  # assign admin_user.id without committing yet
 
     for restaurant_id in set(data.restaurant_ids):
-        db.add(models.AdminRestaurantAccess(admin_user_id=admin_user.id, restaurant_id=restaurant_id))
+        db.add(models.AdminRestaurantAccess(
+            admin_user_id=admin_user.id, restaurant_id=restaurant_id, role=data.role,
+        ))
+        record_audit_event(
+            db, "platform.restaurant_access_granted", actor=current_admin, restaurant_id=restaurant_id,
+            details={"admin_user_id": admin_user.id, "role": data.role},
+        )
 
+    record_audit_event(
+        db, "platform.admin_user_created", actor=current_admin,
+        details={"admin_user_id": admin_user.id, "key_id": key_id},
+    )
     db.commit()
     db.refresh(admin_user)
 
@@ -353,7 +401,10 @@ def get_admin_user(admin_user_id: int, db: Session = Depends(get_db)):
 
 @router.patch("/admin-users/{admin_user_id}", response_model=schemas.AdminUserOut)
 def update_admin_user(
-    admin_user_id: int, data: schemas.AdminUserUpdate, db: Session = Depends(get_db)
+    admin_user_id: int,
+    data: schemas.AdminUserUpdate,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
 ):
     admin_user = _get_admin_user_or_404(db, admin_user_id)
 
@@ -361,6 +412,14 @@ def update_admin_user(
     for field, value in updates.items():
         setattr(admin_user, field, value)
 
+    # A deactivated user's sessions already stop authenticating (the
+    # session check re-reads is_active every request); revoking them as
+    # well makes that permanent even if the user is later reactivated.
+    revoked = revoke_all_sessions(db, admin_user.id) if updates.get("is_active") is False else 0
+    record_audit_event(
+        db, "platform.admin_user_updated", actor=current_admin,
+        details={"admin_user_id": admin_user.id, "fields": sorted(updates), "sessions_revoked": revoked},
+    )
     db.commit()
     db.refresh(admin_user)
 
@@ -376,13 +435,21 @@ def update_admin_user(
 # =========================================================
 
 @router.post("/admin-users/{admin_user_id}/rotate-key", response_model=schemas.AdminUserCreateOut)
-def rotate_admin_user_key(admin_user_id: int, db: Session = Depends(get_db)):
+def rotate_admin_user_key(
+    admin_user_id: int,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
     admin_user = _get_admin_user_or_404(db, admin_user_id)
 
     plaintext_key, key_id, key_hash = generate_key()
     admin_user.key_id = key_id
     admin_user.key_hash = key_hash
 
+    record_audit_event(
+        db, "platform.admin_user_key_rotated", actor=current_admin,
+        details={"admin_user_id": admin_user.id, "new_key_id": key_id},
+    )
     db.commit()
     db.refresh(admin_user)
 
@@ -396,9 +463,20 @@ def rotate_admin_user_key(admin_user_id: int, db: Session = Depends(get_db)):
 # =========================================================
 
 @router.post("/admin-users/{admin_user_id}/restaurants/{restaurant_id}", response_model=schemas.AdminUserOut)
-def grant_restaurant_access(admin_user_id: int, restaurant_id: int, db: Session = Depends(get_db)):
+def grant_restaurant_access(
+    admin_user_id: int,
+    restaurant_id: int,
+    data: Optional[schemas.RestaurantAccessGrant] = None,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """Grants access (default role "owner", preserving the pre-Phase-1
+    no-body behaviour), or — when a body names a different role for an
+    already-existing grant — changes that grant's role. Role assignment
+    exists ONLY here and in create_admin_user, both superadmin-only."""
     admin_user = _get_admin_user_or_404(db, admin_user_id)
     _get_restaurant_or_404(db, restaurant_id)
+    requested_role = data.role if data is not None else None
 
     existing = (
         db.query(models.AdminRestaurantAccess)
@@ -412,7 +490,12 @@ def grant_restaurant_access(admin_user_id: int, restaurant_id: int, db: Session 
         # Jantar SaaS Phase 3: only a genuinely NEW grant is quota-checked
         # — re-granting an already-existing access stays a no-op, as before.
         check_admin_user_quota(db, restaurant_id)
-        db.add(models.AdminRestaurantAccess(admin_user_id=admin_user_id, restaurant_id=restaurant_id))
+        role = requested_role or "owner"
+        db.add(models.AdminRestaurantAccess(admin_user_id=admin_user_id, restaurant_id=restaurant_id, role=role))
+        record_audit_event(
+            db, "platform.restaurant_access_granted", actor=current_admin, restaurant_id=restaurant_id,
+            details={"admin_user_id": admin_user_id, "role": role},
+        )
         db.commit()
         db.refresh(admin_user)
         logger.info(
@@ -420,12 +503,26 @@ def grant_restaurant_access(admin_user_id: int, restaurant_id: int, db: Session 
             admin_user_id,
             restaurant_id,
         )
+    elif requested_role is not None and requested_role != existing.role:
+        old_role = existing.role
+        existing.role = requested_role
+        record_audit_event(
+            db, "platform.restaurant_role_changed", actor=current_admin, restaurant_id=restaurant_id,
+            details={"admin_user_id": admin_user_id, "old_role": old_role, "new_role": requested_role},
+        )
+        db.commit()
+        db.refresh(admin_user)
 
     return _admin_user_out(admin_user)
 
 
 @router.delete("/admin-users/{admin_user_id}/restaurants/{restaurant_id}", response_model=schemas.AdminUserOut)
-def revoke_restaurant_access(admin_user_id: int, restaurant_id: int, db: Session = Depends(get_db)):
+def revoke_restaurant_access(
+    admin_user_id: int,
+    restaurant_id: int,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
     admin_user = _get_admin_user_or_404(db, admin_user_id)
 
     access = (
@@ -438,6 +535,10 @@ def revoke_restaurant_access(admin_user_id: int, restaurant_id: int, db: Session
     )
     if access:
         db.delete(access)
+        record_audit_event(
+            db, "platform.restaurant_access_revoked", actor=current_admin, restaurant_id=restaurant_id,
+            details={"admin_user_id": admin_user_id},
+        )
         db.commit()
         db.refresh(admin_user)
         logger.info(
@@ -480,7 +581,10 @@ def get_restaurant_subscription_as_superadmin(restaurant_id: int, db: Session = 
     response_model=schemas.SubscriptionAdminOut,
 )
 def update_restaurant_subscription(
-    restaurant_id: int, data: schemas.SubscriptionAdminUpdate, db: Session = Depends(get_db)
+    restaurant_id: int,
+    data: schemas.SubscriptionAdminUpdate,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
 ):
     """
     Manual plan/status changes only, for as long as no payment provider
@@ -509,6 +613,13 @@ def update_restaurant_subscription(
     record_subscription_change_event(
         db, subscription, old_plan_code=old_plan_code, old_status=old_status
     )
+    record_audit_event(
+        db, "platform.subscription_updated", actor=current_admin, restaurant_id=restaurant_id,
+        details={
+            "old_plan_code": old_plan_code, "new_plan_code": subscription.plan_code,
+            "old_status": old_status, "new_status": subscription.status,
+        },
+    )
 
     db.commit()
     db.refresh(subscription)
@@ -518,3 +629,122 @@ def update_restaurant_subscription(
         restaurant_id, subscription.plan_code, subscription.status,
     )
     return subscription
+
+
+# =========================================================
+# PLATFORM AUDIT TRAIL (read-only; super admin and support admin)
+# =========================================================
+
+@router.get("/audit-events", response_model=list[schemas.AuditEventOut])
+def list_audit_events(
+    restaurant_id: Optional[int] = Query(default=None),
+    action: Optional[str] = Query(default=None, max_length=100),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.AuditEvent)
+    if restaurant_id is not None:
+        query = query.filter(models.AuditEvent.restaurant_id == restaurant_id)
+    if action is not None:
+        query = query.filter(models.AuditEvent.action == action)
+    return query.order_by(models.AuditEvent.id.desc()).limit(limit).all()
+
+
+# =========================================================
+# SELF-SERVICE SIGNUPS (read: super + support admin; recovery: super admin)
+# Surfaces activation-email outbox states — especially "uncertain" and
+# "failed", which automation will never retry — for safe manual recovery.
+# =========================================================
+
+@router.get("/signups", response_model=list[schemas.PendingSignupAdminOut])
+def list_signups(
+    activation_status: Optional[str] = Query(default=None, max_length=20),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.PendingSignup)
+    if activation_status is not None:
+        query = query.filter(models.PendingSignup.activation_status == activation_status)
+    return query.order_by(models.PendingSignup.id.desc()).limit(limit).all()
+
+
+@router.post("/signups/{pending_signup_id}/resend-activation", response_model=schemas.ActivationResendOut)
+def platform_resend_activation(
+    pending_signup_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """Same policy as the customer-facing resend (see
+    app/account_provisioning.py:request_activation_resend): never a
+    silent fresh key for an uncertain event — an uncertain or already-sent
+    event is replaced by an explicit NEW activation event whose new link
+    invalidates the old one."""
+    row = db.query(models.PendingSignup).filter(models.PendingSignup.id == pending_signup_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Signup not found")
+    outcome = request_activation_resend(db, row)
+    record_audit_event(
+        db, "platform.activation_resend", actor=current_admin, restaurant_id=row.restaurant_id,
+        details={"pending_signup_id": row.id, "outcome": outcome},
+    )
+    db.commit()
+    if outcome in ("requeued_same_event", "reissued_new_event"):
+        background_tasks.add_task(attempt_activation_send_in_new_session, row.id)
+    return {"outcome": outcome}
+
+
+
+# =========================================================
+# PADDLE EVENT RECONCILIATION (review fix H2)
+# A paid event that could not be associated (e.g. delivered after a
+# checkout token expired) is surfaced here and can be applied — but ONLY
+# to the restaurant its own signed custom_data points at. A super admin
+# triggers it; nobody chooses the target. Read: super + support admin.
+# =========================================================
+
+@router.get("/paddle-events", response_model=list[schemas.PaddleEventAdminOut])
+def list_paddle_events(
+    unassociated: bool = Query(default=True),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.PaddleWebhookEvent)
+    if unassociated:
+        query = query.filter(
+            models.PaddleWebhookEvent.restaurant_id.is_(None),
+            models.PaddleWebhookEvent.applied.is_(False),
+        )
+    rows = query.order_by(models.PaddleWebhookEvent.id.desc()).limit(limit).all()
+    return [
+        schemas.PaddleEventAdminOut(
+            id=r.id, event_id=r.event_id, event_type=r.event_type, occurred_at=r.occurred_at,
+            provider_subscription_id=r.provider_subscription_id, restaurant_id=r.restaurant_id,
+            applied=r.applied, created_at=r.created_at,
+            indicated_restaurant_id=restaurant_indicated_by_event(db, event_payload(r)),
+        )
+        for r in rows
+    ]
+
+
+@router.post("/paddle-events/{paddle_event_id}/reconcile", response_model=schemas.PaddleEventReconcileOut)
+def reconcile_paddle_event(
+    paddle_event_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    row = db.query(models.PaddleWebhookEvent).filter(models.PaddleWebhookEvent.id == paddle_event_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Paddle event not found")
+    result = reconcile_unassociated_event(db, row)
+    record_audit_event(
+        db, "platform.paddle_event_reconcile", actor=current_admin, restaurant_id=result.get("restaurant_id"),
+        details={"paddle_event_db_id": paddle_event_id, "outcome": result["outcome"]},
+    )
+    db.commit()
+    if result.get("activation_queued_for") is not None:
+        background_tasks.add_task(attempt_activation_send_in_new_session, result["activation_queued_for"])
+    return schemas.PaddleEventReconcileOut(
+        outcome=result["outcome"], restaurant_id=result.get("restaurant_id"), new_status=result.get("new_status"),
+    )

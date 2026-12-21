@@ -38,6 +38,35 @@ from . import models
 AVAILABILITY_SUMMARY_DAYS = 7
 
 
+def public_contact_email(db: Session, restaurant: models.Restaurant):
+    """The restaurant email that may be shown to the public (it goes into
+    the AI chat context, which any website visitor can query). Returns
+    None when it is empty, or when it is the SIGN-IN email of any account
+    with access to this restaurant — a login identity must never be
+    published, even if an owner typed it as their contact address
+    (review fix M4). Owners set a separate public contact email instead."""
+    email = (restaurant.email or "").strip()
+    if not email:
+        return None
+    login_emails = {
+        (user.email or "").lower()
+        for user in (
+            db.query(models.AdminUser)
+            .join(models.AdminRestaurantAccess, models.AdminRestaurantAccess.admin_user_id == models.AdminUser.id)
+            .filter(models.AdminRestaurantAccess.restaurant_id == restaurant.id, models.AdminUser.email.isnot(None))
+            .all()
+        )
+    }
+    pending_owner = (
+        db.query(models.PendingSignup.owner_email)
+        .filter(models.PendingSignup.restaurant_id == restaurant.id)
+        .scalar()
+    )
+    if pending_owner:
+        login_emails.add(pending_owner.lower())
+    return None if email.lower() in login_emails else email
+
+
 def build_restaurant_context(db: Session, restaurant_id: int) -> str:
     """
     Fetches everything we know about a restaurant and formats it as a
@@ -63,7 +92,9 @@ def build_restaurant_context(db: Session, restaurant_id: int) -> str:
     lines.append(f"\nRESTAURANT NAME: {restaurant.name}")
     lines.append(f"ADDRESS: {restaurant.address}")
     lines.append(f"PHONE: {restaurant.phone}")
-    lines.append(f"EMAIL: {restaurant.email}")
+    contact_email = public_contact_email(db, restaurant)
+    if contact_email:
+        lines.append(f"EMAIL: {contact_email}")
     if restaurant.map_link:
         lines.append(f"MAP LINK: {restaurant.map_link}")
     if restaurant.parking_notes:

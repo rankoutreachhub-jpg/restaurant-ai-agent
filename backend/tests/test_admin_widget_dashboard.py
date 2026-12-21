@@ -23,6 +23,7 @@ the real, unmodified admin endpoints.
 
 import functools
 import http.server
+import os
 import re
 import socket
 import threading
@@ -39,7 +40,9 @@ import uvicorn
 from app import config, models
 from app.main import app as fastapi_app
 
-CHROMIUM_EXECUTABLE_PATH = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+CHROMIUM_EXECUTABLE_PATH = os.environ.get(
+    "CHROMIUM_EXECUTABLE_PATH", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+)
 
 ADMIN_HTML_PATH = Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.html"
 

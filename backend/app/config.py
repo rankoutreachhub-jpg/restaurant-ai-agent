@@ -78,6 +78,31 @@ ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 
+
+def _is_credential_safe_origin(origin: str) -> bool:
+    """Origins allowed to make CREDENTIALED (cookie-carrying) requests:
+    https origins, plus http://localhost / http://127.0.0.1 for local
+    development (browsers treat those as secure contexts). Never "null"
+    (sent by file:// pages and sandboxed iframes — anyone can produce it),
+    never "*", never plain-http remote origins."""
+    from urllib.parse import urlparse
+
+    if origin in ("null", "*"):
+        return False
+    parsed = urlparse(origin)
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or not parsed.hostname:
+        return False
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
+
+
+# The subset of ALLOWED_ORIGINS honoured by the credentialed CORS layer
+# for /admin, /auth and /signup (app/auth_cors.py) and by the Origin check
+# on unauthenticated auth/signup POSTs (app/csrf.py). Derived — there is
+# still exactly one origin allowlist to configure.
+CREDENTIALED_ORIGINS = [o for o in ALLOWED_ORIGINS if _is_credential_safe_origin(o)]
+
 # --- Trusted proxy / real client IP (Security & Production Hardening
 # Audit finding C1) ---
 # request.client.host (read by app/rate_limit.py and app/auth.py — see
@@ -112,6 +137,32 @@ ALLOWED_ORIGINS = [
 # whoever configures the real Railway service, not something this
 # codebase can safely guess or default to.
 FORWARDED_ALLOW_IPS = os.getenv("FORWARDED_ALLOW_IPS", "").strip()
+
+
+def _parse_trusted_proxies(raw: str):
+    """TRUSTED_PROXY_CIDRS: comma-separated IPs/CIDRs of the reverse
+    proxies allowed to report the client's address via X-Forwarded-For
+    (see app/client_ip.py). Invalid entries and catch-all ranges
+    (0.0.0.0/0, ::/0) are rejected — never "trust everyone"."""
+    import ipaddress
+
+    networks, rejected = [], []
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        try:
+            network = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            rejected.append(item)
+            continue
+        if network.prefixlen == 0:
+            rejected.append(item)
+            continue
+        networks.append(network)
+    return networks, rejected
+
+
+TRUSTED_PROXY_NETWORKS, TRUSTED_PROXY_REJECTED = _parse_trusted_proxies(os.getenv("TRUSTED_PROXY_CIDRS", ""))
 
 # Directory for the rotating application log file (see
 # app/logging_config.py). Defaults to backend/logs/, absolute for the
@@ -182,6 +233,46 @@ PADDLE_WEBHOOK_SECRET = os.getenv("PADDLE_WEBHOOK_SECRET", "").strip()
 # PADDLE_WEBHOOK_SECRET: left unset, app/paddle_checkout_tokens.py simply
 # never issues or verifies a valid token, so nothing trusts a forged one.
 PADDLE_CHECKOUT_TOKEN_SECRET = os.getenv("PADDLE_CHECKOUT_TOKEN_SECRET", "").strip()
+
+# --- Self-service signup / account activation (Jantar AI Phase 1) ---
+# Server-side secret from which each activation link's token is derived:
+#   token = HMAC-SHA256(ACTIVATION_TOKEN_SECRET,
+#                       "activation:{pending_signup_id}:{activation_event_id}")
+# (see app/account_provisioning.py). Deriving it — instead of storing it —
+# is what lets every retry of the SAME logical activation email, by any
+# worker, after any restart, re-render a byte-identical email (required
+# for Resend's Idempotency-Key guarantee) while the database still only
+# ever holds the token's hash. A database leak alone therefore yields no
+# usable activation link. Deliberately its OWN secret, never a reuse of
+# PADDLE_WEBHOOK_SECRET / PADDLE_CHECKOUT_TOKEN_SECRET / ADMIN_API_KEY.
+# Optional and fail-closed: left unset, activation emails stay queued
+# (nothing is sent, nothing is lost) until it is configured. Rotating it
+# invalidates any activation link already emailed but not yet used.
+ACTIVATION_TOKEN_SECRET = os.getenv("ACTIVATION_TOKEN_SECRET", "").strip()
+
+# Public base URL of the static frontend (e.g. "https://jantarai.com"),
+# used ONLY to build the links inside verification/activation/password-
+# reset emails. No trailing slash. Deliberately has no default: a dev or
+# staging deployment must never silently email links pointing at the
+# production site. Left unset, those emails are not sent.
+FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "").strip().rstrip("/")
+
+# --- Signup anti-abuse (review fix M3; see app/signup_abuse.py) ---
+# Platform-wide cap on signup-related emails per rolling hour, counted
+# from the durable audit trail (holds across instances/restarts).
+try:
+    SIGNUP_EMAIL_HOURLY_BUDGET = max(1, int(os.getenv("SIGNUP_EMAIL_HOURLY_BUDGET", "200")))
+except ValueError:
+    SIGNUP_EMAIL_HOURLY_BUDGET = 200
+# Optional Cloudflare Turnstile CAPTCHA (free). Both must be set to enable
+# it; the site key is public, the secret key is server-side only.
+TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY", "").strip()
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+
+# Runs the in-process periodic jobs (activation-email outbox sweep,
+# abandoned-signup cleanup — see app/background_jobs.py). On by default;
+# the test suite turns it off so tests drive those jobs explicitly.
+BACKGROUND_JOBS_ENABLED = os.getenv("BACKGROUND_JOBS_ENABLED", "true").strip().lower() not in ("0", "false", "no")
 
 # --- Widget CORS (Stage 4 Phase D) ---
 # A single platform-level trusted origin — e.g. wherever the admin
@@ -334,6 +425,32 @@ def validate_config():
             "(app/auth.py) — will reflect the proxy's address, not the real "
             "visitor's, until FORWARDED_ALLOW_IPS is set to that proxy's actual "
             "IP address(es). See backend/.env.example."
+        )
+
+    if TRUSTED_PROXY_REJECTED:
+        print(
+            "WARNING: TRUSTED_PROXY_CIDRS entries ignored as invalid or catch-all "
+            f"({len(TRUSTED_PROXY_REJECTED)} entr{'y' if len(TRUSTED_PROXY_REJECTED) == 1 else 'ies'}). "
+            "List only your reverse proxy's own address range(s)."
+        )
+    if not TRUSTED_PROXY_NETWORKS:
+        print(
+            "NOTE: TRUSTED_PROXY_CIDRS is not set, so X-Forwarded-For is ignored and "
+            "rate limits key on the TCP peer address. Behind a reverse proxy that "
+            "makes every visitor share one bucket — see backend/.env.example."
+        )
+
+    if not ACTIVATION_TOKEN_SECRET or not FRONTEND_BASE_URL:
+        print(
+            "NOTE: ACTIVATION_TOKEN_SECRET and/or FRONTEND_BASE_URL is not set. "
+            "Self-service signup emails (verification, activation, password "
+            "reset) will not be sent until both are configured. See "
+            "backend/.env.example."
+        )
+    elif len(ACTIVATION_TOKEN_SECRET) < 32:
+        print(
+            "WARNING: ACTIVATION_TOKEN_SECRET is shorter than 32 characters. "
+            "Use a long, randomly generated secret."
         )
 
     if problems:

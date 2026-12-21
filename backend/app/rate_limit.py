@@ -41,13 +41,16 @@ from typing import Callable, Optional
 
 from fastapi import HTTPException, Request, status
 
+from .client_ip import client_ip
+
 logger = logging.getLogger(__name__)
 
 
 def _client_ip_key(request: Request) -> str:
-    # request.client is None in some test/proxy setups; fall back to a
-    # shared bucket rather than crashing.
-    return request.client.host if request.client else "unknown"
+    # The real client address, recovered from X-Forwarded-For ONLY when the
+    # TCP peer is an explicitly trusted proxy (app/client_ip.py); otherwise
+    # the peer address itself, exactly as before.
+    return client_ip(request)
 
 
 class RateLimiter:
@@ -125,6 +128,21 @@ class RateLimiter:
 
             hits.append(now)
 
+    def is_limited(self, key: str) -> bool:
+        """True if `key` has already reached max_requests in the window.
+        Records nothing — pair with record() to count only the events
+        that should count (e.g. FAILED logins, never successful ones)."""
+        window_start = time.monotonic() - self.window_seconds
+        with self._lock:
+            hits = self._hits[key]
+            while hits and hits[0] < window_start:
+                hits.pop(0)
+            return len(hits) >= self.max_requests
+
+    def record(self, key: str) -> None:
+        with self._lock:
+            self._hits[key].append(time.monotonic())
+
     def __call__(self, request: Request) -> None:
         # Original behavior, byte for byte: the client IP is safe to log,
         # so it's passed as log_key exactly as it always was.
@@ -188,4 +206,36 @@ widget_chat_rate_limiter = RateLimiter(
 # widget's separate chat budget, or vice versa.
 widget_config_rate_limiter = RateLimiter(
     max_requests=30, window_seconds=60, name="widget_config", key_func=_widget_chat_key
+)
+
+# --- Phase 1: signup / authentication (app/routers/signup.py,
+# app/routers/auth_login.py) ---
+# Per-IP limiters are FastAPI dependencies like admin_rate_limiter. The
+# per-email limiters are called via .check(key) with the default
+# log_key=None, because their key is an email address (PII) that must
+# never be logged. A per-email 429 says only "recent requests named this
+# address" — never whether an account exists — so it is not an
+# enumeration signal. Same documented single-process limitation as every
+# limiter in this module (see the module docstring).
+signup_ip_rate_limiter = RateLimiter(max_requests=10, window_seconds=600, name="signup_ip")
+signup_email_rate_limiter = RateLimiter(max_requests=3, window_seconds=3600, name="signup_email")
+login_ip_rate_limiter = RateLimiter(max_requests=10, window_seconds=60, name="login_ip")
+# Review fix M1: FAILED sign-ins only (via is_limited()/record(); a
+# successful sign-in is never counted). Per (email, client IP) so an
+# attacker's failures from their own address cannot block the owner's;
+# plus a looser per-email cap across all addresses. A browser presenting a
+# valid trusted-device cookie for the account is exempt from both (see
+# app/login_protection.py), so guessing an owner's email can never lock
+# the owner out of a browser they have signed in from before.
+login_failure_email_ip_limiter = RateLimiter(max_requests=10, window_seconds=900, name="login_failure_email_ip")
+login_failure_email_limiter = RateLimiter(max_requests=30, window_seconds=900, name="login_failure_email")
+password_reset_email_rate_limiter = RateLimiter(max_requests=3, window_seconds=3600, name="password_reset_email")
+token_submit_ip_rate_limiter = RateLimiter(max_requests=20, window_seconds=600, name="token_submit_ip")
+
+ALL_RATE_LIMITERS = (
+    chat_rate_limiter, admin_rate_limiter, whatsapp_rate_limiter,
+    widget_chat_rate_limiter, widget_config_rate_limiter,
+    signup_ip_rate_limiter, signup_email_rate_limiter,
+    login_ip_rate_limiter, login_failure_email_ip_limiter, login_failure_email_limiter,
+    password_reset_email_rate_limiter, token_submit_ip_rate_limiter,
 )

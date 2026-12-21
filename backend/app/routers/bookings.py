@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
+from ..roles import BOOKINGS_MANAGE, BOOKINGS_VIEW
 from ..booking import BookingConflictError, create_booking, update_booking
 from ..booking_notifications import send_confirmation_email_task
 from ..database import get_db
@@ -53,7 +54,7 @@ def list_bookings(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=BOOKINGS_VIEW)
 
     query = db.query(models.Booking).filter(models.Booking.restaurant_id == restaurant_id)
     if status_filter:
@@ -80,7 +81,7 @@ def create_booking_endpoint(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    restaurant = require_restaurant_access(restaurant_id, db, current_admin)
+    restaurant = require_restaurant_access(restaurant_id, db, current_admin, permission=BOOKINGS_MANAGE)
     try:
         booking = create_booking(db, restaurant, data)
     except BookingConflictError as e:
@@ -105,7 +106,7 @@ def get_booking(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=BOOKINGS_VIEW)
     return _get_booking_or_404(db, restaurant_id, booking_id)
 
 
@@ -121,7 +122,7 @@ def update_booking_endpoint(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    restaurant = require_restaurant_access(restaurant_id, db, current_admin)
+    restaurant = require_restaurant_access(restaurant_id, db, current_admin, permission=BOOKINGS_MANAGE)
     booking = _get_booking_or_404(db, restaurant_id, booking_id)
     try:
         return update_booking(db, restaurant, booking, data)
@@ -140,7 +141,7 @@ def delete_booking(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=BOOKINGS_MANAGE)
     booking = _get_booking_or_404(db, restaurant_id, booking_id)
 
     db.delete(booking)

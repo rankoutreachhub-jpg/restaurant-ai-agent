@@ -2,3 +2,6 @@
 # Install with: pip install -r requirements.txt -r requirements-dev.txt
 pytest==9.1.1
 httpx==0.28.1
+# Browser tests (tests/test_*browser*.py, dashboards). CI installs the
+# matching Chromium with `python -m playwright install --with-deps chromium`.
+playwright==1.66.0

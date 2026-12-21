@@ -97,6 +97,8 @@ def pricing_page_server():
 
 @pytest.fixture(scope="module")
 def browser():
+    if not Path(CHROMIUM_EXECUTABLE_PATH).exists():
+        pytest.skip(f"no Chromium binary at {CHROMIUM_EXECUTABLE_PATH}")
     with sync_playwright() as p:
         b = p.chromium.launch(executable_path=CHROMIUM_EXECUTABLE_PATH)
         yield b

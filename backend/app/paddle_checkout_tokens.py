@@ -102,10 +102,26 @@ def verify_checkout_token(token: str) -> Optional[int]:
     uniformly regardless of exactly how a token failed to check out,
     exactly mirroring verify_paddle_signature's fail-closed style.
     """
+    return _decode(token, enforce_expiry=True)
+
+
+def issued_restaurant_ignoring_expiry(token: str) -> Optional[int]:
+    """
+    The restaurant_id a token was cryptographically issued for, even if
+    it has since expired. NEVER used to associate a live webhook (that
+    still requires verify_checkout_token). Used only to (a) stop the
+    abandoned-signup cleanup from deleting a restaurant that an
+    unassociated, already-paid event points at, and (b) let a super admin
+    reconcile such an event to exactly that restaurant (review fix H2).
+    The signature check is identical, so it cannot be forged."""
+    return _decode(token, enforce_expiry=False)
+
+
+def _decode(token: str, *, enforce_expiry: bool) -> Optional[int]:
     if not config.PADDLE_CHECKOUT_TOKEN_SECRET:
         return None
-    if not token or "." not in token:
-        return None
+    if not isinstance(token, str) or not token or not token.isascii() or "." not in token:
+        return None  # non-ASCII would make .encode("ascii")/compare_digest raise
 
     payload_b64, _, signature = token.partition(".")
     if not payload_b64 or not signature:
@@ -126,7 +142,7 @@ def verify_checkout_token(token: str) -> Optional[int]:
         return None
 
     exp = payload.get("exp")
-    if not isinstance(exp, int) or exp < int(time.time()):
+    if not isinstance(exp, int) or (enforce_expiry and exp < int(time.time())):
         return None
 
     restaurant_id = payload.get("restaurant_id")

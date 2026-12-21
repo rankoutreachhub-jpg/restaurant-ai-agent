@@ -6,8 +6,32 @@ on:
 
 jobs:
   test:
-    name: Run backend test suite
+    name: Run backend test suite (incl. Chromium browser + PostgreSQL tests)
     runs-on: ubuntu-latest
+
+    # Disposable PostgreSQL for tests/test_phase1_postgres_concurrency.py and
+    # the PostgreSQL case of tests/test_phase1_migration.py (which drops and
+    # recreates its schema). Never a real database; nothing leaves the runner.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: phase1test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PHASE1_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/phase1test
+      # Any skipped test fails the job, so the browser and PostgreSQL suites
+      # can never silently stop running (see tests/conftest.py).
+      JANTAR_CI_FAIL_ON_SKIP: "1"
 
     steps:
       - name: Check out repository
@@ -27,6 +51,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Install Chromium for the browser tests
+        working-directory: backend
+        run: |
+          python -m playwright install --with-deps chromium
+          python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); print('CHROMIUM_EXECUTABLE_PATH=' + p.chromium.executable_path); p.stop()" >> "$GITHUB_ENV"
+
+      # tests/test_phase1_cross_host_browser.py serves https://jantarai.com and
+      # https://api.jantarai.com on 127.0.0.2:443 / 127.0.0.3:443 (Chromium
+      # host-resolver-rules; self-signed cert) to prove cross-host cookies and
+      # CSRF really work. Port 443 needs this on an unprivileged runner.
+      - name: Allow binding port 443 for the two-host browser test
+        run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
 
       - name: Run test suite
         working-directory: backend
@@ -117,6 +154,13 @@ jobs:
       - name: Check for schema drift (models.py vs. migrations)
         working-directory: backend
         run: alembic check
+
+      - name: Downgrade the Phase 1 migrations and upgrade again
+        working-directory: backend
+        run: |
+          alembic downgrade e939329b9fc1
+          alembic upgrade head
+          alembic check
 
       - name: Start the app and verify /health + seeding
         working-directory: backend
