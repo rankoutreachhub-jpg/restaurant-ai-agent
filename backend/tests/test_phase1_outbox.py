@@ -16,7 +16,7 @@ import pytest
 from app import account_provisioning as outbox
 from app import email_client, models
 from app.database import SessionLocal
-from app.signup_tokens import generate_token
+from app.signup_tokens import generate_token, utcnow
 from phase1_support import FakeResend, ORIGIN, configure_email, unique_email
 
 T0 = datetime(2026, 12, 17, 12, 0, 0)
@@ -304,10 +304,14 @@ def test_dead_sender_on_final_attempt_is_finalized_as_uncertain(db, fake):
 
 
 def test_safe_manual_recovery_of_an_expired_uncertain_event_issues_a_new_event(https_client, db, fake):
-    row_id, email = make_queued(db)
+    # Anchored to the real clock: the final /signup/activate/preview calls
+    # use real time, so with the fixed T0 the new 72h link would itself
+    # have expired once T0 + 25h + 72h passed (2026-12-21 13:00 UTC).
+    start = utcnow() - timedelta(hours=25)
+    row_id, email = make_queued(db, now=start)
     fake.script = ["accept_then_timeout"]
-    send(row_id, T0)
-    late = T0 + timedelta(hours=25)
+    send(row_id, start)
+    late = start + timedelta(hours=25)
     outbox.finalize_stuck_activations(db, late)
     old = load(db, row_id)
     old_event, old_key = old.activation_event_id, f"activation-email:{old.id}:{old.activation_event_id}"
@@ -371,9 +375,13 @@ def test_resend_after_a_sent_email_issues_a_new_event_with_a_distinct_key(db, fa
 
 
 def test_customer_resend_endpoint_uses_the_same_policy(client, db, fake):
-    row_id, email = make_queued(db)
+    # The HTTP endpoint uses the real clock, so this row must be created
+    # relative to the real "now" — not the fixed T0, whose activation link
+    # has long expired (which correctly forces a NEW event; CI run #90).
+    now = utcnow()
+    row_id, email = make_queued(db, now=now)
     fake.script = ["http_422"]
-    send(row_id, T0)
+    send(row_id, now)
     assert load(db, row_id).activation_status == "failed"
     before = load(db, row_id).activation_event_id
     response = client.post("/signup/resend-activation", json={"email": email}, headers={"Origin": ORIGIN})

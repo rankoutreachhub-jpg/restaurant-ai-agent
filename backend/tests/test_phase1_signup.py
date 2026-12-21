@@ -5,12 +5,14 @@ activation email -> activation -> session. Emails go to FakeResend (see
 phase1_support.py); no real email is ever sent.
 """
 
+import re
 import threading
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import models, subscription_enforcement
+from app.admin_keys import KEY_PREFIX
 from app.main import app
 from phase1_support import (
     ORIGIN, PLAN_TO_PRICE, FakeResend, activate, configure_email, login, pay, pending_signup_for,
@@ -336,8 +338,13 @@ def test_activation_never_returns_or_emails_an_api_key(https_client, db, fake):
     signup_until_paid(https_client, fake, email)
     body = activate(https_client, _activation_token(fake, email), PASSWORD).json()
     assert "api_key" not in body
+    # Match the real key shape (ra_<16 hex>.<secret>) at a token boundary.
+    # A bare "ra_" substring check was flaky: a random URL-safe link token
+    # can contain "ra_" by chance (seen in CI run #90), but never the ".".
+    api_key_shape = re.compile(rf"(?<![A-Za-z0-9_-]){KEY_PREFIX}_[0-9a-f]{{16}}\.")
     for d in fake.dispatched_to(email):
-        assert "ra_" not in d["payload"]["text"]
+        for part in ("text", "html"):
+            assert not api_key_shape.search(d["payload"].get(part) or ""), part
 
 
 def test_activation_token_is_single_use_and_get_never_consumes(https_client, fake):
