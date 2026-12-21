@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Confirm your plan — Jantar AI</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+<link rel="stylesheet" href="css/jantar-auth.css">
+<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
+</head>
+<body>
+<main class="auth-shell wide">
+  <div class="brand-bar"><a href="index.html">Jantar AI</a></div>
+  <div class="card">
+    <section id="plan-view" class="hidden">
+      <h1>Confirm your plan</h1>
+      <p class="lead">Email confirmed for <strong id="restaurant-name"></strong>. Review your plan, then continue to secure checkout.</p>
+      <div class="plan-options row" id="plan-options" role="radiogroup" aria-label="Plan"></div>
+      <p class="hint">Billed monthly. Your plan is confirmed by our payment provider, Paddle, when payment succeeds. See <a href="pricing.html" target="_blank" rel="noopener">what each plan includes</a> and our <a href="refund-policy.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
+      <button type="button" class="btn" id="checkout-btn">Continue to secure checkout</button>
+      <div class="status" id="checkout-status" role="alert" aria-live="assertive"></div>
+      <p class="link-row">After payment we'll email you a link to set your password and open your dashboard.</p>
+    </section>
+
+    <section id="missing-view" class="hidden">
+      <h1>Your signup session has ended</h1>
+      <p class="lead">This page needs the confirmation step from your email, opened in this browser tab within the last 24 hours. If you already paid, check your inbox for your activation email.</p>
+      <a class="btn" href="signup.html">Start again</a>
+      <p class="link-row"><a href="login.html">Sign in</a></p>
+    </section>
+  </div>
+</main>
+
+<script src="/api/paddle-config.js"></script>
+<script src="js/jantar-env.js"></script>
+<script src="js/jantar-api.js"></script>
+<script>
+"use strict";
+(function () {
+  // The Paddle client-side token and its environment come from the
+  // /api/paddle-config.js Vercel function (see pricing.html) — public by
+  // Paddle's design, not a secret. js/jantar-env.js initialises Paddle.js
+  // only when token, environment and this page's own environment agree.
+  // The signed checkout_token sent as customData is issued by our backend
+  // per click; the plan actually granted is decided by our backend from
+  // the price Paddle reports in its verified webhook.
+  JantarEnv.initPaddle();
+
+  var signup = null;
+  try { signup = JSON.parse(sessionStorage.getItem("jantar_signup") || "null"); } catch (e) { signup = null; }
+  if (!signup || !signup.continuation_token || !signup.checkout_reference || !signup.restaurant_id || !Array.isArray(signup.plans)) {
+    document.getElementById("missing-view").classList.remove("hidden");
+    return;
+  }
+
+  document.getElementById("restaurant-name").textContent = signup.restaurant_name;
+  var container = document.getElementById("plan-options");
+  signup.plans.forEach(function (plan) {
+    var label = document.createElement("label");
+    label.className = "plan-option";
+    var input = document.createElement("input");
+    input.type = "radio";
+    input.name = "plan";
+    input.value = plan.plan_code;
+    input.checked = plan.plan_code === signup.selected_plan_code;
+    var name = document.createElement("span");
+    name.className = "plan-name";
+    name.textContent = plan.display_name;
+    var price = document.createElement("span");
+    price.className = "plan-price";
+    price.textContent = "$" + plan.monthly_price_usd;
+    var per = document.createElement("span");
+    per.textContent = "/month";
+    price.appendChild(per);
+    label.appendChild(input);
+    label.appendChild(name);
+    label.appendChild(price);
+    container.appendChild(label);
+  });
+  function syncSelection() {
+    container.querySelectorAll(".plan-option").forEach(function (option) {
+      option.classList.toggle("selected", option.querySelector("input").checked);
+    });
+  }
+  container.addEventListener("change", syncSelection);
+  syncSelection();
+  document.getElementById("plan-view").classList.remove("hidden");
+
+  document.getElementById("checkout-btn").addEventListener("click", async function () {
+    var button = this;
+    var status = document.getElementById("checkout-status");
+    JantarApi.show(status, "");
+    var selected = container.querySelector('input[name="plan"]:checked');
+    if (!selected) { JantarApi.show(status, "Please choose a plan."); return; }
+    if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !JantarEnv.initPaddle().ok) {
+      JantarApi.show(status, "Secure checkout couldn't load. Please disable any ad-blocker for this page and try again.");
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Preparing checkout…";
+    var result = await JantarApi.request("POST", "/signup/" + encodeURIComponent(signup.restaurant_id) + "/start-checkout", {
+      continuation_token: signup.continuation_token,
+      plan_code: selected.value
+    });
+    button.disabled = false;
+    button.textContent = "Continue to secure checkout";
+    if (!result.ok) { JantarApi.show(status, result.message); return; }
+    // The backend's Paddle environment must match this page's: a sandbox
+    // price must never open in a live checkout, or vice versa.
+    if (!JantarEnv.checkoutAllowed(result.data.paddle_environment)) {
+      JantarApi.show(status, "Checkout is not available on this site right now. Please contact support.");
+      return;
+    }
+
+    Paddle.Checkout.open({
+      items: [{ priceId: result.data.price_id, quantity: 1 }],
+      customer: { email: result.data.customer_email },
+      // signup_reference never expires and only ever links a payment to
+      // THIS still-unpaid signup, so a late Paddle webhook still activates
+      // the account; checkout_token keeps the existing 15-minute path.
+      customData: { checkout_token: result.data.checkout_token, signup_reference: signup.checkout_reference },
+      settings: {
+        displayMode: "overlay",
+        successUrl: window.location.origin + "/checkout-success.html"
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>

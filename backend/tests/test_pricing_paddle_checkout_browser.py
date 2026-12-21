@@ -28,6 +28,7 @@ available, same convention as tests/test_widget_browser.py.
 
 import functools
 import http.server
+import json
 import os
 import socket
 import threading
@@ -51,26 +52,39 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 # anyway, so the real tag can never overwrite this stub mid-load.
 _PADDLE_STUB = """
     window.__paddleCalls = [];
+    window.__paddleEnvironmentSet = [];
     window.Paddle = {
+        Environment: { set: function(env) { window.__paddleEnvironmentSet.push(env); } },
         Initialize: function(opts) { window.__paddleInitToken = opts.token; },
         Checkout: { open: function(opts) { window.__paddleCalls.push(opts); } }
     };
 """
 
 
-_FAKE_LIVE_TOKEN_FOR_TESTS = "test_stub_paddle_client_token"
+# A fake token with the LIVE prefix: js/jantar-env.js only initialises a
+# production checkout with a "live_" token (staging configuration).
+_FAKE_LIVE_TOKEN_FOR_TESTS = "live_stub_paddle_client_token"
+_LIVE_PRICE_IDS = {
+    "starter": "pri_01m2gvtqa1h6ecyq45nt61wkk8",
+    "growth": "pri_01m2gw4307t3zt670b86mfzs5d",
+    "pro": "pri_01m2gw98h023yskcr1cfw3qhw6",
+}
 
 
 def _stub_paddle_runtime_config(page, token=_FAKE_LIVE_TOKEN_FOR_TESTS):
     """Overrides the `page` fixture's default block of /api/paddle-config.js
-    with a fake token, standing in for the real Vercel serverless
-    function/env var in production."""
+    with a fake production config (token, environment, live price ids),
+    standing in for the real Vercel serverless function/env vars."""
     page.route(
         "**/api/paddle-config.js",
         lambda route: route.fulfill(
             status=200,
             content_type="application/javascript",
-            body=f"window.PADDLE_CLIENT_TOKEN = {token!r};",
+            body=(
+                f"window.PADDLE_CLIENT_TOKEN = {json.dumps(token)};"
+                'window.PADDLE_ENVIRONMENT = "production";'
+                f"window.PADDLE_PRICE_IDS = {json.dumps(_LIVE_PRICE_IDS)};"
+            ),
         ),
     )
 
@@ -97,6 +111,8 @@ def pricing_page_server():
 
 @pytest.fixture(scope="module")
 def browser():
+    if not Path(CHROMIUM_EXECUTABLE_PATH).exists():
+        pytest.skip(f"no Chromium binary at {CHROMIUM_EXECUTABLE_PATH}")
     with sync_playwright() as p:
         b = p.chromium.launch(executable_path=CHROMIUM_EXECUTABLE_PATH)
         yield b
@@ -126,7 +142,12 @@ def test_clicking_a_plan_button_calls_paddle_checkout_with_that_plans_own_price_
     assert len(calls) == 1
     assert calls[0]["items"] == [{"priceId": page.evaluate("PADDLE_PRICE_IDS.growth"), "quantity": 1}]
     assert calls[0]["settings"]["displayMode"] == "overlay"
-    assert calls[0]["settings"]["successUrl"] == "https://jantarai.com/checkout-success.html"
+    # Served from 127.0.0.1 (a "local" environment), so the success URL is
+    # this origin's; production keeps https://jantarai.com/... (see
+    # tests/test_staging_configuration_browser.py).
+    assert calls[0]["settings"]["successUrl"] == f"{pricing_page_server}/checkout-success.html"
+    assert calls[0]["items"][0]["priceId"] == _LIVE_PRICE_IDS["growth"]
+    assert page.evaluate("window.__paddleEnvironmentSet") == []
 
 
 def test_each_plan_button_uses_its_own_distinct_price_id(page, pricing_page_server):
@@ -148,7 +169,7 @@ def test_paddle_initialize_is_called_with_the_client_token_before_any_checkout(p
     page.goto(f"{pricing_page_server}/pricing.html")
 
     init_token = page.evaluate("window.__paddleInitToken")
-    expected_token = page.evaluate("PADDLE_CLIENT_TOKEN")
+    expected_token = page.evaluate("window.PADDLE_CLIENT_TOKEN")
     assert init_token == expected_token
     assert init_token == _FAKE_LIVE_TOKEN_FOR_TESTS
 

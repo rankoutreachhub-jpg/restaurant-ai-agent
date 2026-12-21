@@ -1,0 +1,108 @@
+/* Shared styles for the Jantar AI account pages — same palette, type and
+   card language as pricing.html / admin.html. Mobile-first. */
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #f2efe9;
+  margin: 0;
+  padding: 24px 16px 60px;
+  color: #222;
+  line-height: 1.6;
+}
+.auth-shell { width: 100%; max-width: 460px; margin: 0 auto; }
+.auth-shell.wide { max-width: 760px; }
+.brand-bar {
+  background: #7a2e2e;
+  color: #fff;
+  border-radius: 12px 12px 0 0;
+  padding: 18px 24px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+.brand-bar a { color: #fff; text-decoration: none; }
+.card {
+  background: #fff;
+  border-radius: 0 0 12px 12px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  padding: 26px 24px 24px;
+}
+h1 { font-size: 22px; margin: 0 0 6px; color: #222; }
+.lead { margin: 0 0 20px; color: #555; font-size: 14.5px; }
+label { display: block; font-weight: 600; font-size: 14px; margin: 16px 0 6px; }
+.hint { font-size: 12.5px; color: #777; margin: 4px 0 0; }
+input[type="text"], input[type="email"], input[type="password"], input[type="tel"] {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid #d8d2c8;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 15px;
+  background: #fff;
+}
+input:focus, button:focus-visible, .plan-option:focus-within {
+  outline: 3px solid rgba(122, 46, 46, 0.35);
+  outline-offset: 1px;
+  border-color: #7a2e2e;
+}
+.btn {
+  display: block;
+  width: 100%;
+  margin-top: 22px;
+  border: none;
+  background: #7a2e2e;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  font-size: 15px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: center;
+  text-decoration: none;
+}
+.btn:hover { background: #612424; }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.btn.secondary { background: #fff; color: #7a2e2e; border: 1px solid #7a2e2e; }
+.btn.secondary:hover { background: #fdf6ec; }
+.link-row { text-align: center; font-size: 13.5px; margin-top: 16px; color: #666; }
+.link-row a, .link-button { color: #7a2e2e; }
+.link-button { background: none; border: none; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; }
+.status { display: none; margin-top: 16px; padding: 12px 14px; border-radius: 8px; font-size: 14px; }
+.status.visible { display: block; }
+.status.error { background: #fbeaea; color: #8a1f1f; border: 1px solid #efc9c9; }
+.status.success { background: #edf7ef; color: #1f5c2b; border: 1px solid #c7e4cd; }
+.status.info { background: #fdf6ec; color: #5a4a2a; border: 1px solid #e8d6b8; }
+.plan-options { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.card a { color: #7a2e2e; }
+.card a.btn { color: #fff; }
+.plan-option {
+  margin: 0;
+  font-weight: 400;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 2px solid #e8e2d8;
+  border-radius: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  background: #fff;
+}
+.plan-option.selected { border-color: #7a2e2e; background: #fdf8f5; }
+.plan-option input { margin: 0; accent-color: #7a2e2e; }
+.plan-option .plan-name { font-weight: 700; color: #7a2e2e; }
+.plan-option .plan-price { margin-left: auto; font-weight: 700; }
+.plan-option .plan-price span { font-weight: 400; color: #777; font-size: 13px; }
+.summary { background: #fdf6ec; border: 1px solid #e8d6b8; border-radius: 8px; padding: 12px 14px; font-size: 14px; }
+.hidden { display: none !important; }
+.footer { text-align: center; font-size: 12.5px; color: #777; margin-top: 24px; }
+.footer a { color: #7a2e2e; }
+@media (min-width: 640px) {
+  .plan-options.row { flex-direction: row; }
+  .plan-options.row .plan-option { flex: 1; flex-direction: column; align-items: flex-start; }
+  .plan-options.row .plan-option .plan-price { margin-left: 0; }
+}
+/* Honeypot (review fix M3): off-screen, not display:none, so simple bots
+   still fill it; hidden from keyboard and assistive technology users. */
+.hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }

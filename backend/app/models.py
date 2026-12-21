@@ -12,7 +12,7 @@ by restaurant_id. This is the "future-proofing" the user asked for.
 
 from datetime import datetime
 
-from sqlalchemy import Column, Index, Integer, String, Float, Boolean, ForeignKey, Text, Date, Time, DateTime, UniqueConstraint
+from sqlalchemy import Column, Index, Integer, String, Float, Boolean, ForeignKey, Text, Date, Time, DateTime, UniqueConstraint, text
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -119,6 +119,27 @@ class AdminUser(Base):
     creation or rotation time, and is not recoverable afterwards.
     key_id is a public, non-secret lookup handle (indexed) so verifying
     a key doesn't require scanning and comparing against every row.
+
+    Jantar SaaS Phase 2 (customer signup/login — see app/routers/signup.py
+    and app/routers/auth_login.py) adds three nullable columns so the
+    SAME row can also serve as a human login identity, instead of a
+    parallel "customer" table: `email`/`password_hash`/
+    `password_updated_at`. Every pre-existing row (platform-issued,
+    key-only admins) simply has all three NULL — nothing about the
+    existing key_id/key_hash authentication path changes or reads them.
+
+    `password_hash` is Argon2id (see app/password_hashing.py), NOT the
+    sha256 scheme app/admin_keys.py uses for key_hash above — sha256 is
+    only safe there because that input is a high-entropy secret this
+    backend generates itself (see that module's own docstring); a
+    human-chosen password needs a real, slow, memory-hard KDF instead.
+
+    Changing/resetting the password revokes every AdminSession for this
+    user server-side (app/sessions.py:revoke_all_sessions sets
+    revoked_at, in the same transaction as the new hash). As an
+    independent second check, app/sessions.py also rejects any session
+    created before `password_updated_at`, so even a revocation bug could
+    not let a pre-reset session keep working.
     """
     __tablename__ = "admin_users"
 
@@ -128,22 +149,54 @@ class AdminUser(Base):
     label = Column(String, nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    email = Column(String, nullable=True, unique=True, index=True)
+    password_hash = Column(String, nullable=True)
+    password_updated_at = Column(DateTime, nullable=True)
+    # Platform-level role for a DATABASE-backed platform administrator
+    # (see app/roles.py:PLATFORM_ROLES). NULL for every restaurant user.
+    # Deliberately settable ONLY by a manual, documented SQL procedure —
+    # no API endpoint anywhere writes this column, so no restaurant user
+    # can ever be elevated (or elevate themselves) through the API. The
+    # pre-existing ADMIN_API_KEY env-var superadmin keeps working exactly
+    # as before, independent of this column.
+    platform_role = Column(String, nullable=True)
 
     restaurant_access = relationship(
         "AdminRestaurantAccess", back_populates="admin_user", cascade="all, delete-orphan"
+    )
+    sessions = relationship(
+        "AdminSession", back_populates="admin_user", cascade="all, delete-orphan"
     )
 
 
 class AdminRestaurantAccess(Base):
     """One (admin_user, restaurant) grant. An AdminUser may have several
     of these (multi-restaurant admin); the unique constraint prevents
-    duplicate grants of the same restaurant to the same admin user."""
+    duplicate grants of the same restaurant to the same admin user.
+
+    `role` (Phase 1 RBAC foundation — see app/roles.py) is deliberately
+    on the GRANT, not on AdminUser itself: the same person can be Owner
+    at one restaurant and e.g. Manager at another, so role is a property
+    of "this admin's relationship to this one restaurant," never a
+    global attribute of the admin identity. Enforced at the application
+    layer only (see app/roles.py:ROLES), the same convention this
+    project already uses for Booking.status/Conversation.channel/
+    Subscription.status — not a DB CHECK constraint, so a new allowed
+    role never needs a migration. Defaults to "owner": every grant this
+    codebase creates today (platform-onboarded admins, and Phase 2's own
+    self-signup activation) is an owner-level grant; the staff roles
+    (manager/front_desk/kitchen_staff/waiter/accountant) exist as a
+    foundation a later phase's feature routers can start checking via
+    app/roles.py:require_role — nothing in Phase 1 itself has a feature
+    surface that actually differs by those roles yet.
+    """
     __tablename__ = "admin_restaurant_access"
     __table_args__ = (UniqueConstraint("admin_user_id", "restaurant_id", name="uq_admin_restaurant_access"),)
 
     id = Column(Integer, primary_key=True, index=True)
     admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=False, index=True)
     restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    role = Column(String, nullable=False, default="owner")
     created_at = Column(DateTime, default=datetime.utcnow)
 
     admin_user = relationship("AdminUser", back_populates="restaurant_access")
@@ -481,3 +534,249 @@ class PaddleWebhookEvent(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     restaurant = relationship("Restaurant")
+
+
+class PendingSignup(Base):
+    """
+    Jantar SaaS Phase 2 (self-service restaurant signup — see
+    app/routers/signup.py). One row per signup ATTEMPT, bookkeeping only
+    — deliberately a separate table from Restaurant/Subscription, not
+    new columns on either, so the cleanup job described below (and every
+    other piece of signup-flow bookkeeping) never has to touch tenant
+    data directly.
+
+    The restaurant/subscription a signup creates are real rows from the
+    moment of signup (Subscription.status="pending" — see
+    app/subscriptions.py), but inert: no AdminUser/AdminRestaurantAccess
+    exists for it until activation succeeds (see
+    app/account_provisioning.py), so the existing admin API surface
+    cannot reach it at all before then, and
+    app/subscription_enforcement.py's ACTIVE_SERVICE_STATUSES already
+    blocks AI service for any non-active/trialing status independent of
+    that.
+
+    Token fields (email_verification_token_hash/activation_token_hash):
+    only a sha256 hash of each token is ever stored — same "never store
+    the plaintext" rule as app/admin_keys.py's key_hash, and for the
+    same reason (the raw token is a bearer credential as soon as it
+    exists). Looked up by computing sha256(presented_token) and querying
+    for a matching hash — a plain indexed equality lookup, not a
+    secret-comparison loop, so no constant-time compare is needed here
+    (unlike app/auth.py's key checks, which compare a short, fixed set
+    of real secrets against one presented value every request).
+    *_verified_at/*_activated_at double as the single-use marker: a
+    token is consumed via one atomic
+    `UPDATE ... WHERE id=:id AND x_at IS NULL` (see app/signup_tokens.py)
+    — row count 1 means THIS request legitimately consumed it, closing
+    the replay/race window a read-then-write check would leave open.
+
+    activation_status/_attempts/_lease_token/_lease_expires_at/
+    next_attempt_at implement the transactional outbox for the
+    activation email (see app/account_provisioning.py's module
+    docstring for the full claim/lease/idempotency-key design) —
+    "not_needed" until a webhook actually transitions this signup's
+    Subscription from pending to active, at which point it becomes
+    "queued" and the outbox sweep takes over.
+
+    owner_email (always stored lowercased — see app/routers/signup.py)
+    has a partial unique index scoped to rows whose email is still
+    UNVERIFIED — at most one open, unverified attempt per email at a
+    time. This lets the same email legitimately own several restaurants
+    over time (each later attempt starts once the earlier one is
+    verified), while closing the concurrent-duplicate-signup race: two
+    requests racing to create an unverified attempt for the same email
+    cannot both commit, and the loser's IntegrityError is handled as a
+    dedupe (resend), the same established idiom OpeningHours'
+    UniqueConstraint already uses as a check-then-insert backstop.
+    """
+    __tablename__ = "pending_signups"
+    __table_args__ = (
+        Index(
+            "uq_pending_signups_unverified_owner_email",
+            "owner_email",
+            unique=True,
+            sqlite_where=text("email_verified_at IS NULL"),
+            postgresql_where=text("email_verified_at IS NULL"),
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, unique=True, index=True)
+    owner_email = Column(String, nullable=False, index=True)
+
+    email_verification_token_hash = Column(String, nullable=False, index=True)
+    email_verification_expires_at = Column(DateTime, nullable=False)
+    email_verified_at = Column(DateTime, nullable=True)
+
+    # Issued when the email is verified; authorizes ONLY
+    # POST /signup/{id}/start-checkout for this one inert pending
+    # restaurant until payment (no session exists yet at that point).
+    # Hash-only storage, like every other token here.
+    checkout_access_token_hash = Column(String, nullable=True, index=True)
+    checkout_access_expires_at = Column(DateTime, nullable=True)
+    # Review fix H1: a random per-signup reference, issued once at email
+    # verification and passed to Paddle as custom_data.signup_reference.
+    # Unlike the 15-minute checkout_token it does NOT expire, so a webhook
+    # Paddle delivers late (retries after an outage, a slow buyer) still
+    # associates with this signup. Only its sha256 is stored. It can only
+    # ever link a Paddle subscription to THIS still-unlinked pending
+    # restaurant (see app/paddle_webhooks.py:_resolve_restaurant_id).
+    checkout_reference_hash = Column(String, nullable=True, unique=True, index=True)
+    # Review fix H2: set the first time checkout starts. A signup that has
+    # entered checkout is never auto-deleted (app/signup_cleanup.py) —
+    # money may have changed hands; it needs reconciliation, not deletion.
+    checkout_started_at = Column(DateTime, nullable=True)
+
+    activation_token_hash = Column(String, nullable=True, index=True)
+    activation_expires_at = Column(DateTime, nullable=True)
+    activated_at = Column(DateTime, nullable=True)
+
+    # Transactional outbox state (app/account_provisioning.py).
+    # "not_needed" | "queued" | "sending" | "sent" | "failed" | "uncertain"
+    # "failed"    = automation stopped; provider definitely did not accept.
+    # "uncertain" = automation stopped; provider MAY have accepted (a
+    #               timeout after the request was sent, a 5xx, or a
+    #               worker lost mid-send) and the idempotency window no
+    #               longer protects a blind retry. Manual recovery only.
+    activation_status = Column(String, nullable=False, default="not_needed")
+    activation_attempts = Column(Integer, nullable=False, default=0)
+    activation_lease_token = Column(String, nullable=True)
+    activation_lease_expires_at = Column(DateTime, nullable=True)
+    next_attempt_at = Column(DateTime, nullable=True)
+    activation_last_attempted_at = Column(DateTime, nullable=True)
+    activation_queued_at = Column(DateTime, nullable=True)
+    # Start of the Resend idempotency window for the current event: the
+    # first time a request for it could have reached the provider.
+    activation_first_attempted_at = Column(DateTime, nullable=True)
+    # Sticky for the current event: True once ANY attempt ended in an
+    # outcome where the provider may have accepted the email.
+    activation_outcome_uncertain = Column(Boolean, nullable=False, default=False)
+    # Short operational code for the last failure (e.g. "timeout_after_send",
+    # "http_422", "lease_expired") — never message content or PII.
+    activation_last_error = Column(String, nullable=True)
+    # Stable identifier for the Resend Idempotency-Key — generated once,
+    # when this row first becomes "queued", and reused unchanged across
+    # every attempt/worker/manual resend of this SAME logical email (see
+    # app/account_provisioning.py). A genuinely new activation event
+    # (new token, new email) gets a new PendingSignup-level value only
+    # through an explicit reactivation flow, never implicitly.
+    activation_event_id = Column(String, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    restaurant = relationship("Restaurant")
+
+
+class AdminSession(Base):
+    """
+    Database-backed, individually revocable login session for an
+    AdminUser (Jantar SaaS Phase 2 — see app/sessions.py). Deliberately
+    NOT a stateless signed token: a stateless token's only "revocation"
+    mechanism would be its own expiry, which cannot support logout,
+    logout-everywhere, or an admin killing one compromised session on
+    demand — all explicitly required here.
+
+    Built on the exact same opaque-secret shape already proven in this
+    codebase for admin API keys (see app/admin_keys.py): a
+    `{session_id}.{secret}` bearer value, only sha256(secret) ever
+    stored. `session_id` is a public, non-secret, indexed lookup handle
+    (same role as AdminUser.key_id) so verifying a session doesn't
+    require scanning/comparing against every row.
+
+    expires_at (fixed 24h lifetime from issuance — see app/sessions.py)
+    and revoked_at (set by logout, logout-all, or a password change/
+    reset) are both checked on every authenticated request; either one
+    being "expired" is sufficient to reject it. last_seen_at and
+    user_agent are informational only (a future "active sessions" view)
+    and are never used to extend expires_at or to authorize anything —
+    only expires_at/revoked_at do that.
+    """
+    __tablename__ = "admin_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(String, unique=True, nullable=False, index=True)
+    session_secret_hash = Column(String, nullable=False)
+    admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    last_seen_at = Column(DateTime, nullable=True)
+    user_agent = Column(String, nullable=True)
+
+    admin_user = relationship("AdminUser", back_populates="sessions")
+
+
+class PasswordResetToken(Base):
+    """
+    Single-use, expiring password-reset token (Phase 1 — see
+    app/routers/auth_login.py). Same storage rule as every other token in
+    this codebase: only sha256(token) is stored (token_hash, unique,
+    indexed for lookup). consumed_at is the single-use marker, set by one
+    atomic conditional UPDATE (see app/signup_tokens.py:consume_token_row)
+    — row count 1 means this request legitimately consumed it.
+
+    Issuing a new reset token for a user marks every earlier unconsumed
+    one consumed (superseded), so at most one reset link per user is ever
+    live at a time.
+    """
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=False, index=True)
+    token_hash = Column(String, nullable=False, unique=True, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AuditEvent(Base):
+    """
+    Append-only security/audit trail (Phase 1 — see app/audit.py).
+
+    restaurant_id and actor_admin_user_id are deliberately plain indexed
+    integers, NOT foreign keys: an audit trail must outlive the rows it
+    describes (e.g. app/signup_cleanup.py deleting an abandoned, never-
+    paid pending restaurant must not be blocked by — or silently erase —
+    the audit record of that signup having happened).
+
+    `details` is a small JSON object of non-sensitive context. It must
+    never contain a password, token, session secret, API key, or (for an
+    unauthenticated/failed attempt) the submitted email address — see
+    app/audit.py's record_audit_event, which is the only writer.
+    """
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("ix_audit_events_restaurant_id_created_at", "restaurant_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    action = Column(String, nullable=False, index=True)
+    actor_type = Column(String, nullable=False)
+    actor_admin_user_id = Column(Integer, nullable=True, index=True)
+    restaurant_id = Column(Integer, nullable=True)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class TrustedDevice(Base):
+    """
+    A browser that has previously signed in successfully as this user
+    (review fix M1 — see app/login_protection.py). It is identified by a
+    random value in the HttpOnly `__Host-device` cookie; only sha256 of
+    that value is stored.
+
+    Purpose: per-account failed-login limits must not let an attacker who
+    merely knows an owner's email lock the owner out. Failures from
+    untrusted browsers are limited per account; a request presenting a
+    valid trusted-device cookie for that same account is exempt from the
+    per-account limit (it is still subject to per-IP limits, and the
+    password is always verified). This is OWASP's "device cookie" defence.
+    """
+    __tablename__ = "trusted_devices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=False, index=True)
+    device_hash = Column(String, nullable=False, unique=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False)

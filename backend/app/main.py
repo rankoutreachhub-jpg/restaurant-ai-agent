@@ -7,6 +7,7 @@ Run this with:
 from inside the backend/ folder.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,10 +20,12 @@ from sqlalchemy.orm import Session
 from starlette.staticfiles import StaticFiles
 
 from . import config
+from .background_jobs import run_background_jobs, stop_background_jobs
 from .database import SessionLocal, get_db
 from .logging_config import configure_logging
 from .monitoring import init_sentry
-from .routers import chat, admin, bookings, platform_admin, conversations, whatsapp, widget, paddle
+from .auth_cors import auth_cors_middleware
+from .routers import auth_login, chat, admin, bookings, platform_admin, conversations, whatsapp, widget, paddle, signup
 from .security_headers import security_headers_middleware
 from .seed_data import seed_if_empty
 from .widget_cors import widget_cors_middleware
@@ -55,7 +58,16 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
-    yield
+    stop_event = asyncio.Event()
+    jobs_task = (
+        asyncio.create_task(run_background_jobs(stop_event))
+        if config.BACKGROUND_JOBS_ENABLED else None
+    )
+    try:
+        yield
+    finally:
+        if jobs_task is not None:
+            await stop_background_jobs(jobs_task, stop_event)
 
 
 def _docs_kwargs(disable_docs: bool) -> dict:
@@ -107,6 +119,13 @@ app.add_middleware(
 app.middleware("http")(widget_cors_middleware)
 
 
+# Phase 1: credentialed CORS for /admin, /auth and /signup only (session
+# cookies), registered outside the global CORSMiddleware so it owns those
+# paths' credentialed preflights — the same path-scoped ownership pattern
+# as widget_cors_middleware above. See app/auth_cors.py.
+app.middleware("http")(auth_cors_middleware)
+
+
 # Registered AFTER widget_cors_middleware, making it the new OUTERMOST
 # layer (same reverse-registration-order reasoning as above) — see
 # app/security_headers.py's own module docstring for why that matters
@@ -124,6 +143,8 @@ app.include_router(conversations.router)
 app.include_router(whatsapp.router)
 app.include_router(widget.router)
 app.include_router(paddle.router)
+app.include_router(auth_login.router)
+app.include_router(signup.router)
 
 
 # Serves the embeddable widget.js (Stage 4 Phase E) — deliberately

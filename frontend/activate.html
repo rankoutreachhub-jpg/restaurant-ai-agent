@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<!-- Opened from an emailed link whose token is in the URL fragment;
+     no-referrer guarantees the page URL is never sent as a Referer. -->
+<meta name="referrer" content="no-referrer">
+<title>Activate your account — Jantar AI</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+<link rel="stylesheet" href="css/jantar-auth.css">
+</head>
+<body>
+<main class="auth-shell">
+  <div class="brand-bar"><a href="index.html">Jantar AI</a></div>
+  <div class="card">
+    <section id="start-view" class="hidden">
+      <h1>Activate your account</h1>
+      <p class="lead">Your subscription is active. Continue to set up your sign-in for your restaurant dashboard.</p>
+      <button type="button" class="btn" id="continue-btn">Continue</button>
+      <div class="status" id="start-status" role="alert" aria-live="assertive"></div>
+    </section>
+
+    <section id="password-view" class="hidden">
+      <h1 id="password-title">Create your password</h1>
+      <div class="summary"><strong id="summary-restaurant"></strong><br><span id="summary-email"></span></div>
+      <form id="activate-form" novalidate>
+        <div id="new-account-fields">
+          <label for="password">Password</label>
+          <input type="password" id="password" autocomplete="new-password" minlength="12" maxlength="256">
+          <p class="hint">At least 12 characters. A memorable phrase of several words works well.</p>
+          <label for="password-confirm">Confirm password</label>
+          <input type="password" id="password-confirm" autocomplete="new-password" maxlength="256">
+        </div>
+        <div id="existing-account-fields" class="hidden">
+          <p class="hint" style="margin-top:16px">This email already has a Jantar AI account. Enter that account's <strong>existing</strong> password to add this restaurant to it.</p>
+          <label for="existing-password">Your existing password</label>
+          <input type="password" id="existing-password" autocomplete="current-password" maxlength="1024">
+          <p class="link-row" style="text-align:left"><a href="reset-password.html">Forgot your password?</a></p>
+        </div>
+        <button type="submit" class="btn" id="activate-btn">Activate and open my dashboard</button>
+        <div class="status" id="activate-status" role="alert" aria-live="assertive"></div>
+      </form>
+    </section>
+
+    <section id="done-view" class="hidden">
+      <h1>You're all set</h1>
+      <p class="lead">Your account is active and you're signed in.</p>
+      <a class="btn" href="admin.html">Open my dashboard</a>
+    </section>
+
+    <section id="invalid-view" class="hidden">
+      <h1>This link can't be used</h1>
+      <p class="lead" id="invalid-message">This activation link is invalid, has expired, or was already used. Activation links work once and expire after 72 hours.</p>
+      <label for="resend-email">Email address</label>
+      <input type="email" id="resend-email" autocomplete="email">
+      <button type="button" class="btn" id="resend-btn">Email me a new activation link</button>
+      <div class="status" id="resend-status" role="status" aria-live="polite"></div>
+      <p class="link-row">Already activated? <a href="login.html">Sign in</a></p>
+    </section>
+  </div>
+</main>
+
+<script src="js/jantar-env.js"></script>
+<script src="js/jantar-api.js"></script>
+<script>
+"use strict";
+(function () {
+  // Token: read from the fragment, stripped from the address bar at once,
+  // sent only in POST bodies and only after the user clicks.
+  var token = JantarApi.takeFragmentToken();
+  var existingAccount = false;
+  var views = ["start-view", "password-view", "done-view", "invalid-view"];
+  function showView(id) {
+    views.forEach(function (v) { document.getElementById(v).classList.toggle("hidden", v !== id); });
+  }
+  function showInvalid(message) {
+    if (message) document.getElementById("invalid-message").textContent = message;
+    showView("invalid-view");
+  }
+
+  if (!token) { showInvalid(); } else { showView("start-view"); }
+
+  document.getElementById("continue-btn").addEventListener("click", async function () {
+    var button = this;
+    button.disabled = true;
+    var result = await JantarApi.request("POST", "/signup/activate/preview", { token: token });
+    button.disabled = false;
+    if (!result.ok) {
+      if (result.status === 400) { showInvalid(); return; }
+      JantarApi.show(document.getElementById("start-status"), result.message);
+      return;
+    }
+    existingAccount = !!result.data.existing_account;
+    document.getElementById("summary-restaurant").textContent = result.data.restaurant_name;
+    document.getElementById("summary-email").textContent = result.data.email;
+    document.getElementById("password-title").textContent = existingAccount ? "Add this restaurant to your account" : "Create your password";
+    document.getElementById("new-account-fields").classList.toggle("hidden", existingAccount);
+    document.getElementById("existing-account-fields").classList.toggle("hidden", !existingAccount);
+    showView("password-view");
+    document.getElementById(existingAccount ? "existing-password" : "password").focus();
+  });
+
+  document.getElementById("activate-form").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var status = document.getElementById("activate-status");
+    JantarApi.show(status, "");
+    var body;
+    if (existingAccount) {
+      var existing = document.getElementById("existing-password").value;
+      if (!existing) { JantarApi.show(status, "Please enter your existing password."); return; }
+      body = { token: token, password: existing };
+    } else {
+      var password = document.getElementById("password").value;
+      var confirm = document.getElementById("password-confirm").value;
+      if (password.length < JantarApi.MIN_PASSWORD_LENGTH) {
+        JantarApi.show(status, "Your password must be at least " + JantarApi.MIN_PASSWORD_LENGTH + " characters long.");
+        return;
+      }
+      if (password !== confirm) { JantarApi.show(status, "The two passwords do not match."); return; }
+      body = { token: token, password: password, password_confirm: confirm };
+    }
+    var button = document.getElementById("activate-btn");
+    button.disabled = true;
+    button.textContent = "Activating…";
+    var result = await JantarApi.request("POST", "/signup/activate", body);
+    button.disabled = false;
+    button.textContent = "Activate and open my dashboard";
+    if (!result.ok) {
+      if (result.status === 400) { showInvalid(); return; }
+      JantarApi.show(status, result.message);
+      return;
+    }
+    token = null;
+    JantarApi.setCsrf(result.data.csrf_token);
+    ["password", "password-confirm", "existing-password"].forEach(function (id) {
+      document.getElementById(id).value = "";
+    });
+    showView("done-view");
+  });
+
+  document.getElementById("resend-btn").addEventListener("click", async function () {
+    var email = document.getElementById("resend-email").value.trim();
+    var status = document.getElementById("resend-status");
+    if (!email) { JantarApi.show(status, "Please enter your email address."); return; }
+    this.disabled = true;
+    var result = await JantarApi.request("POST", "/signup/resend-activation", { email: email });
+    this.disabled = false;
+    JantarApi.show(status, result.ok ? result.data.message : result.message, result.ok ? "info" : "error");
+  });
+})();
+</script>
+</body>
+</html>

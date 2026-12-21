@@ -162,9 +162,12 @@
   <div id="page-footer"><a href="index.html">Jantar AI Home</a> · <a href="pricing.html">Pricing</a> · <a href="terms-of-service.html">Terms of Service</a> · <a href="privacy-policy.html">Privacy Policy</a></div>
 </div>
 
+<script src="js/jantar-env.js"></script>
 <script>
-  // Change this if your backend runs on a different host/port
-  const API_URL = "https://restaurant-ai-agent-production-834f.up.railway.app/chat";
+  // Fixed per environment by js/jantar-env.js (production keeps its
+  // existing backend; staging uses the staging API). On any other host
+  // there is no backend and nothing is sent.
+  const API_URL = window.JantarEnv.directApiBase ? window.JantarEnv.directApiBase + "/chat" : null;
 
   const messagesEl = document.getElementById("messages");
   const inputEl = document.getElementById("user-input");
@@ -194,6 +197,7 @@
     const typingEl = addMessage("typing", "Typing...");
 
     try {
+      if (!API_URL) throw new Error("This site is not connected to the Jantar AI service.");
       const response = await fetch(API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

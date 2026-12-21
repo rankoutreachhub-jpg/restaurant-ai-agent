@@ -5,9 +5,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from .. import models, schemas
+from .. import config, models, schemas
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
+from ..roles import BILLING_MANAGE, BILLING_VIEW, RESTAURANT_MANAGE, RESTAURANT_VIEW
 from ..paddle_checkout_tokens import issue_checkout_token
 from ..plans import PLAN_LIMITS
 from ..rate_limit import admin_rate_limiter
@@ -43,13 +44,27 @@ router = APIRouter(
 # require_restaurant_access already enforces on every other route.
 
 @router.get("/me", response_model=schemas.AdminMeOut)
-def get_current_admin_identity(current_admin: AdminIdentity = Depends(get_current_admin)):
+def get_current_admin_identity(
+    current_admin: AdminIdentity = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    email = None
+    if current_admin.admin_user_id is not None:
+        user = db.query(models.AdminUser).filter(models.AdminUser.id == current_admin.admin_user_id).first()
+        email = user.email if user else None
     return schemas.AdminMeOut(
         is_superadmin=current_admin.is_superadmin,
         restaurant_ids=(
-            None if current_admin.is_superadmin
+            None if (current_admin.is_superadmin or current_admin.is_platform_support)
             else sorted(current_admin.allowed_restaurant_ids or [])
         ),
+        restaurant_access=[
+            schemas.RestaurantAccessOut(restaurant_id=rid, role=role)
+            for rid, role in current_admin.restaurant_roles
+        ],
+        platform_role=current_admin.platform_role,
+        auth_method=current_admin.auth_method,
+        email=email,
     )
 
 
@@ -63,7 +78,7 @@ def get_restaurant(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    restaurant = require_restaurant_access(restaurant_id, db, current_admin)
+    restaurant = require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_VIEW)
 
     return {
         "id": restaurant.id,
@@ -88,7 +103,7 @@ def update_restaurant(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    restaurant = require_restaurant_access(restaurant_id, db, current_admin)
+    restaurant = require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     updates = data.model_dump(exclude_unset=True)
 
@@ -123,7 +138,7 @@ def get_menu(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_VIEW)
 
     menu_items = db.query(models.MenuItem).filter(
         models.MenuItem.restaurant_id == restaurant_id
@@ -143,7 +158,7 @@ def create_menu_item(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     menu_item = models.MenuItem(
         restaurant_id=restaurant_id,
@@ -184,7 +199,7 @@ def update_menu_item(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     menu_item = db.query(models.MenuItem).filter(
         models.MenuItem.id == menu_item_id,
@@ -230,7 +245,7 @@ def delete_menu_item(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     menu_item = db.query(models.MenuItem).filter(
         models.MenuItem.id == menu_item_id,
@@ -262,7 +277,7 @@ def get_opening_hours(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_VIEW)
 
     opening_hours = db.query(models.OpeningHours).filter(
         models.OpeningHours.restaurant_id == restaurant_id
@@ -289,7 +304,7 @@ def create_opening_hours(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     requested_days = [item.day_of_week for item in data.days]
     existing_days = {
@@ -363,7 +378,7 @@ def update_opening_hours(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     opening_hours = db.query(models.OpeningHours).filter(
         models.OpeningHours.restaurant_id == restaurant_id,
@@ -418,7 +433,7 @@ def get_faqs(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_VIEW)
 
     faqs = db.query(models.FAQ).filter(models.FAQ.restaurant_id == restaurant_id).all()
 
@@ -436,7 +451,7 @@ def create_faq(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     faq = models.FAQ(restaurant_id=restaurant_id, question=data.question, answer=data.answer)
 
@@ -467,7 +482,7 @@ def update_faq(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
     faq = _get_faq_or_404(db, restaurant_id, faq_id)
 
     updates = data.model_dump(exclude_unset=True)
@@ -500,7 +515,7 @@ def delete_faq(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
     faq = _get_faq_or_404(db, restaurant_id, faq_id)
 
     db.delete(faq)
@@ -528,7 +543,7 @@ def get_widget_config(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_VIEW)
 
     config = (
         db.query(models.WidgetConfig)
@@ -559,7 +574,7 @@ def upsert_widget_config(
     widget_key is generated once, here, on first creation only — it is
     never accepted as input and never regenerated by this endpoint.
     """
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
 
     updates = data.model_dump(exclude_unset=True)
 
@@ -616,7 +631,7 @@ def add_widget_allowed_origin(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
     config = _get_widget_config_or_404(db, restaurant_id)
 
     existing = (
@@ -655,7 +670,7 @@ def delete_widget_allowed_origin(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=RESTAURANT_MANAGE)
     config = _get_widget_config_or_404(db, restaurant_id)
 
     # Scoped to THIS restaurant's own widget_config_id — an origin_id
@@ -677,6 +692,9 @@ def delete_widget_allowed_origin(
     db.delete(origin_row)
     db.commit()
 
+    logger.info("Widget allowed origin removed (restaurant_id=%s)", restaurant_id)
+    return {"message": "Allowed origin removed", "origin_id": origin_id}
+
 
 # =========================================================
 # SUBSCRIPTION (Jantar SaaS Phase 2 — visibility only; no payment
@@ -690,7 +708,7 @@ def get_restaurant_subscription(
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=BILLING_VIEW)
 
     subscription = (
         db.query(models.Subscription)
@@ -749,10 +767,11 @@ def create_checkout_session(
     Subscription is ever actually changed, once Paddle's webhook
     confirms the payment and echoes this token back.
     """
-    require_restaurant_access(restaurant_id, db, current_admin)
+    require_restaurant_access(restaurant_id, db, current_admin, permission=BILLING_MANAGE)
 
     token = issue_checkout_token(restaurant_id)
-    return schemas.CheckoutSessionOut(checkout_token=token)
-
-    logger.info("Widget allowed origin removed (restaurant_id=%s)", restaurant_id)
-    return {"message": "Allowed origin removed", "origin_id": origin_id}
+    return schemas.CheckoutSessionOut(
+        checkout_token=token,
+        price_ids=dict(config.PADDLE_PRICE_IDS),
+        paddle_environment=config.PADDLE_ENVIRONMENT,
+    )

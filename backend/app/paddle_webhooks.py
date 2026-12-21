@@ -12,11 +12,17 @@ a webhook notification has no INHERENTLY reliable way to name which
 restaurant (if any) it belongs to — an email-address match would be a
 GUESS (the checkout email need not match a restaurant's own contact
 email), and this module deliberately never guesses. See
-_resolve_restaurant_id below for the only two links it will ever trust:
+_resolve_restaurant_id below for the only three links it will ever trust:
   1. This Paddle subscription id is already linked to a restaurant's
      Subscription row (a later lifecycle event for a subscription this
-     module itself linked before via link #2, at some earlier point).
-  2. The notification's data.custom_data.checkout_token verifies (see
+     module itself linked before via link #2 or #3, at some earlier point).
+  2. (Self-service signup, review fix H1.) data.custom_data.
+     signup_reference matches the stored hash of a random reference that
+     one specific PendingSignup issued at email verification — honoured
+     only while that restaurant's subscription is not yet linked to a
+     different Paddle subscription. It does not expire, so a webhook Paddle
+     delivers late still associates.
+  3. The notification's data.custom_data.checkout_token verifies (see
      app/paddle_checkout_tokens.py:verify_checkout_token) — a short-
      lived token this platform's OWN backend issued via
      POST /admin/restaurant/{id}/checkout-session, only after the
@@ -35,7 +41,7 @@ or modify ANY restaurant's subscription by guessing its (small,
 sequential) id. This was flagged and closed as part of the approved
 authenticated-checkout-association plan — see
 app/paddle_checkout_tokens.py's own docstring for the full reasoning.
-Anything that resolves to neither link above is durably logged
+Anything that resolves to none of the links above is durably logged
 (PaddleWebhookEvent, restaurant_id=NULL) and otherwise ignored: no
 restaurant is guessed, no account or restaurant is auto-created. This
 correctly covers a checkout started from the still-public, still-
@@ -66,20 +72,22 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from . import config, models
-from .paddle_checkout_tokens import verify_checkout_token
+from .account_provisioning import queue_activation_for_restaurant
+from .paddle_checkout_tokens import issued_restaurant_ignoring_expiry, verify_checkout_token
 from .plans import PlanCode
+from .signup_tokens import hash_token, normalize_presented_token
 
 logger = logging.getLogger(__name__)
 
-# The three real, live Paddle monthly price ids (see frontend/pricing.html
-# and backend/tests/test_frontend_static_pages.py) mapped to this
-# platform's own plan codes. Deliberately the only price ids this module
-# will ever map — an id not in this dict is logged, never guessed at
-# (see _map_price_id_to_plan_code).
+# The configured Paddle monthly price ids for this backend's Paddle
+# environment (app/config.py: the three real, live prices by default;
+# the sandbox account's own prices when PADDLE_ENVIRONMENT=sandbox)
+# mapped to this platform's own plan codes. Deliberately the only price
+# ids this module will ever map — an id not in this dict (including a
+# live price id seen by a sandbox backend, or vice versa) is logged,
+# never guessed at (see _map_price_id_to_plan_code).
 PADDLE_PRICE_ID_TO_PLAN_CODE: dict[str, PlanCode] = {
-    "pri_01m2gvtqa1h6ecyq45nt61wkk8": "starter",
-    "pri_01m2gw4307t3zt670b86mfzs5d": "growth",
-    "pri_01m2gw98h023yskcr1cfw3qhw6": "pro",
+    price_id: plan for plan, price_id in config.PADDLE_PRICE_IDS.items()
 }
 
 # Paddle's own subscription-status vocabulary (Paddle Billing API) mapped
@@ -189,7 +197,7 @@ def _extract_current_period_end(data: dict) -> Optional[datetime]:
 
 def _resolve_restaurant_id(db: Session, data: dict, provider_subscription_id: Optional[str]) -> Optional[int]:
     """
-    The ONLY two deterministic links this module ever trusts — see this
+    The ONLY three deterministic links this module ever trusts — see this
     module's docstring for why an email or name match is never
     attempted, and why a bare custom_data.restaurant_id is never one of
     them. Returns None (never guesses, never creates a restaurant) when
@@ -205,6 +213,32 @@ def _resolve_restaurant_id(db: Session, data: dict, provider_subscription_id: Op
             return existing.restaurant_id
 
     custom_data = data.get("custom_data") or {}
+
+    # Review fix H1 — self-service signup reference. A random, unguessable
+    # per-signup value (only its hash is stored) that does not expire, so
+    # a webhook delivered late still finds its signup. Tenant-safe by
+    # construction: it resolves only to the ONE pending signup that issued
+    # it, and only while that restaurant's subscription is not already
+    # linked to a DIFFERENT Paddle subscription — so a leaked or replayed
+    # reference can never re-point an established restaurant.
+    signup_reference = custom_data.get("signup_reference")
+    if isinstance(signup_reference, str):
+        reference = normalize_presented_token(signup_reference)
+        if reference is not None:
+            signup = (
+                db.query(models.PendingSignup)
+                .filter(models.PendingSignup.checkout_reference_hash == hash_token(reference))
+                .first()
+            )
+            if signup is not None:
+                subscription = (
+                    db.query(models.Subscription)
+                    .filter(models.Subscription.restaurant_id == signup.restaurant_id)
+                    .first()
+                )
+                if subscription is not None and subscription.provider_subscription_id in (None, provider_subscription_id):
+                    return signup.restaurant_id
+
     checkout_token = custom_data.get("checkout_token")
     if not checkout_token or not isinstance(checkout_token, str):
         return None
@@ -346,6 +380,31 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         )
         return {"outcome": "unassociated", "event_type": event_type}
 
+    return _apply_to_subscription(
+        db, subscription, restaurant_id=restaurant_id, event_id=event_id, event_type=event_type,
+        occurred_at=occurred_at, data=data, payload=payload,
+        provider_subscription_id=provider_subscription_id,
+    )
+
+
+def _apply_to_subscription(
+    db: Session,
+    subscription: models.Subscription,
+    *,
+    restaurant_id: int,
+    event_id: str,
+    event_type: str,
+    occurred_at: Optional[datetime],
+    data: dict,
+    payload: dict,
+    provider_subscription_id: Optional[str],
+    event_row: Optional[models.PaddleWebhookEvent] = None,
+) -> dict:
+    """Applies one verified, associated, non-stale event to the
+    restaurant's Subscription. Shared verbatim by live webhook processing
+    and by super-admin reconciliation of an unassociated event, so both
+    follow exactly the same plan-mapping, pending-activation and audit
+    rules."""
     old_plan_code = subscription.plan_code
     old_status = subscription.status
 
@@ -365,6 +424,22 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         # status field of its own (Paddle transactions don't carry a
         # subscription status) is itself evidence of successful payment.
         subscription.status = "active"
+
+    # Jantar AI Phase 1 (self-service signup): a "pending" subscription is
+    # only activated by an event whose VERIFIED price id maps to a known
+    # plan. The plan the customer picked at signup is display-only and is
+    # never payment evidence; an event with no mappable price leaves the
+    # signup pending (recorded below) until one that does arrives.
+    activation_blocked_unmapped_price = (
+        old_status == "pending" and subscription.status in ("active", "trialing") and plan_code is None
+    )
+    if activation_blocked_unmapped_price:
+        subscription.status = "pending"
+    activation_queued_for = None
+    if old_status == "pending" and subscription.status in ("active", "trialing"):
+        # Queued in THIS transaction, so a committed activation can never
+        # exist without its activation email being durably queued.
+        activation_queued_for = queue_activation_for_restaurant(db, restaurant_id)
 
     subscription.billing_provider = "paddle"
     if data.get("customer_id"):
@@ -407,11 +482,30 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         ))
         logger.warning("Paddle webhook has unmapped status=%s (event_id=%s) -- status left unchanged", paddle_status, event_id)
 
-    db.add(models.PaddleWebhookEvent(
-        event_id=event_id, event_type=event_type, occurred_at=occurred_at,
-        provider_subscription_id=provider_subscription_id,
-        restaurant_id=restaurant_id, applied=True, payload=json.dumps(payload),
-    ))
+    if activation_blocked_unmapped_price:
+        db.add(models.SubscriptionEvent(
+            restaurant_id=restaurant_id,
+            event_type="paddle_pending_activation_blocked_unmapped_price",
+            payload=json.dumps({"event_id": event_id, "price_id": price_id}),
+        ))
+        logger.warning(
+            "Pending signup NOT activated: event has no mappable price id (event_id=%s restaurant_id=%s)",
+            event_id, restaurant_id,
+        )
+
+    if event_row is None:
+        db.add(models.PaddleWebhookEvent(
+            event_id=event_id, event_type=event_type, occurred_at=occurred_at,
+            provider_subscription_id=provider_subscription_id,
+            restaurant_id=restaurant_id, applied=True, payload=json.dumps(payload),
+        ))
+    else:
+        # Reconciliation of a previously unassociated, already-recorded
+        # event: the SAME row is completed — never a second row, so the
+        # event_id dedupe guarantee is untouched.
+        event_row.restaurant_id = restaurant_id
+        event_row.provider_subscription_id = provider_subscription_id
+        event_row.applied = True
     db.commit()
     db.refresh(subscription)
 
@@ -419,4 +513,100 @@ def process_paddle_webhook_event(db: Session, payload: dict) -> dict:
         "Paddle webhook applied (event_id=%s event_type=%s restaurant_id=%s plan_code=%s status=%s)",
         event_id, event_type, restaurant_id, subscription.plan_code, subscription.status,
     )
-    return {"outcome": "applied", "event_type": event_type, "restaurant_id": restaurant_id}
+    return {
+        "outcome": "applied",
+        "event_type": event_type,
+        "restaurant_id": restaurant_id,
+        "old_status": old_status,
+        "new_status": subscription.status,
+        "activation_queued_for": activation_queued_for,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Review fix H2 — recovering paid-but-unassociated events
+# ---------------------------------------------------------------------------
+
+def restaurant_indicated_by_event(db: Session, payload: dict) -> Optional[int]:
+    """The restaurant an event's OWN custom_data cryptographically points
+    at — via a signup reference's stored hash, or a checkout token whose
+    signature verifies (expiry ignored; see
+    paddle_checkout_tokens.issued_restaurant_ignoring_expiry). Never a
+    bare restaurant_id, never a guess. Used only for cleanup protection
+    and super-admin reconciliation, never for live association."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    custom_data = data.get("custom_data") if isinstance(data, dict) else None
+    if not isinstance(custom_data, dict):
+        return None  # malformed stored payloads must never break cleanup
+    reference = normalize_presented_token(custom_data.get("signup_reference"))
+    if reference is not None:
+        signup = (
+            db.query(models.PendingSignup)
+            .filter(models.PendingSignup.checkout_reference_hash == hash_token(reference))
+            .first()
+        )
+        if signup is not None:
+            return signup.restaurant_id
+    checkout_token = custom_data.get("checkout_token")
+    if isinstance(checkout_token, str):
+        restaurant_id = issued_restaurant_ignoring_expiry(checkout_token)
+        if restaurant_id is not None and db.query(models.Restaurant).filter(models.Restaurant.id == restaurant_id).first():
+            return restaurant_id
+    return None
+
+
+def event_payload(event_row: models.PaddleWebhookEvent) -> dict:
+    try:
+        payload = json.loads(event_row.payload or "{}")
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def unassociated_events_indicating(db: Session, restaurant_id: int) -> list:
+    """Recorded-but-unassociated, handled-type Paddle events whose own
+    custom_data points at this restaurant (see restaurant_indicated_by_event)."""
+    rows = (
+        db.query(models.PaddleWebhookEvent)
+        .filter(
+            models.PaddleWebhookEvent.restaurant_id.is_(None),
+            models.PaddleWebhookEvent.applied.is_(False),
+            models.PaddleWebhookEvent.event_type.in_(_HANDLED_EVENT_TYPES),
+        )
+        .all()
+    )
+    return [r for r in rows if restaurant_indicated_by_event(db, event_payload(r)) == restaurant_id]
+
+
+def reconcile_unassociated_event(db: Session, event_row: models.PaddleWebhookEvent) -> dict:
+    """Applies a previously recorded, unassociated event to the restaurant
+    its OWN custom_data cryptographically indicates, through exactly the
+    same rules as a live webhook (_apply_to_subscription). The signature
+    was verified when the event was first received; dedupe is preserved
+    because the existing row is completed rather than a new one added;
+    stale-event protection is re-checked. A super admin can trigger this,
+    but cannot choose the target restaurant."""
+    if event_row.applied or event_row.restaurant_id is not None:
+        return {"outcome": "already_associated"}
+    if event_row.event_type not in _HANDLED_EVENT_TYPES:
+        return {"outcome": "not_applicable"}
+    payload = event_payload(event_row)
+    restaurant_id = restaurant_indicated_by_event(db, payload)
+    if restaurant_id is None:
+        return {"outcome": "no_cryptographic_link"}
+    subscription = db.query(models.Subscription).filter(models.Subscription.restaurant_id == restaurant_id).first()
+    if subscription is None:
+        return {"outcome": "no_subscription"}
+    provider_subscription_id = event_row.provider_subscription_id
+    if subscription.provider_subscription_id not in (None, provider_subscription_id):
+        return {"outcome": "restaurant_linked_to_other_subscription", "restaurant_id": restaurant_id}
+    if provider_subscription_id and _is_stale_for_subscription(db, provider_subscription_id, event_row.occurred_at):
+        return {"outcome": "stale", "restaurant_id": restaurant_id}
+    result = _apply_to_subscription(
+        db, subscription, restaurant_id=restaurant_id, event_id=event_row.event_id,
+        event_type=event_row.event_type, occurred_at=event_row.occurred_at,
+        data=payload.get("data") or {}, payload=payload,
+        provider_subscription_id=provider_subscription_id, event_row=event_row,
+    )
+    result["outcome"] = "reconciled"
+    return result

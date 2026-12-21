@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Sign in — Jantar AI</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+<link rel="stylesheet" href="css/jantar-auth.css">
+</head>
+<body>
+<main class="auth-shell">
+  <div class="brand-bar"><a href="index.html">Jantar AI</a></div>
+  <div class="card">
+    <h1>Sign in</h1>
+    <p class="lead">Sign in to manage your restaurant.</p>
+    <form id="login-form" novalidate>
+      <label for="email">Email</label>
+      <input type="email" id="email" autocomplete="username" maxlength="254" required>
+      <label for="password">Password</label>
+      <input type="password" id="password" autocomplete="current-password" maxlength="1024" required>
+      <button type="submit" class="btn" id="login-btn">Sign in</button>
+      <div class="status" id="login-status" role="alert" aria-live="assertive"></div>
+    </form>
+    <p class="link-row"><a href="reset-password.html">Forgot your password?</a></p>
+    <p class="link-row">New to Jantar AI? <a href="signup.html">Create an account</a></p>
+  </div>
+  <p class="footer"><a href="terms-of-service.html">Terms of Service</a> · <a href="privacy-policy.html">Privacy Policy</a></p>
+</main>
+
+<script src="js/jantar-env.js"></script>
+<script src="js/jantar-api.js"></script>
+<script>
+"use strict";
+(function () {
+  document.getElementById("login-form").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var status = document.getElementById("login-status");
+    JantarApi.show(status, "");
+    var email = document.getElementById("email").value.trim();
+    var passwordField = document.getElementById("password");
+    if (!email || !passwordField.value) { JantarApi.show(status, "Please enter your email and password."); return; }
+    var button = document.getElementById("login-btn");
+    button.disabled = true;
+    button.textContent = "Signing in…";
+    var result = await JantarApi.request("POST", "/auth/login", { email: email, password: passwordField.value });
+    button.disabled = false;
+    button.textContent = "Sign in";
+    if (!result.ok) {
+      passwordField.value = "";
+      JantarApi.show(status, result.message);
+      return;
+    }
+    passwordField.value = "";
+    JantarApi.setCsrf(result.data.csrf_token);
+    window.location.assign("admin.html");
+  });
+})();
+</script>
+</body>
+</html>

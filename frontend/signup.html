@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Create your account — Jantar AI</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="stylesheet" href="css/jantar-auth.css">
+</head>
+<body>
+<main class="auth-shell">
+  <div class="brand-bar"><a href="index.html">Jantar AI</a></div>
+  <div class="card">
+    <section id="form-view">
+      <h1>Set up your restaurant</h1>
+      <p class="lead">Tell us about your restaurant. We'll email you a link to confirm your address, then you'll choose a plan and pay securely.</p>
+      <form id="signup-form" novalidate>
+        <label for="restaurant-name">Restaurant name</label>
+        <input type="text" id="restaurant-name" name="restaurant_name" maxlength="200" autocomplete="organization" required>
+
+        <label for="owner-email">Your email</label>
+        <input type="email" id="owner-email" name="owner_email" maxlength="254" autocomplete="email" required>
+        <p class="hint">This becomes your sign-in email. Already have a Jantar AI account? Use the same email to add another restaurant to it.</p>
+
+        <label for="phone">Restaurant phone <span class="hint">(optional)</span></label>
+        <input type="tel" id="phone" name="phone" maxlength="50" autocomplete="tel">
+
+        <label for="contact-email">Public contact email <span class="hint">(optional)</span></label>
+        <input type="email" id="contact-email" name="contact_email" maxlength="254" autocomplete="off">
+        <p class="hint">Shown to your customers. Your sign-in email above is private and never shown publicly.</p>
+
+        <div class="hp-field" aria-hidden="true">
+          <label for="website">Leave this field empty</label>
+          <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+        </div>
+
+        <fieldset style="border:0;padding:0;margin:16px 0 0">
+          <legend style="font-weight:600;font-size:14px;margin-bottom:6px">Plan</legend>
+          <div class="plan-options" id="plan-options">
+            <label class="plan-option"><input type="radio" name="plan" value="starter"><span class="plan-name">Starter</span><span class="plan-price">$39<span>/month</span></span></label>
+            <label class="plan-option"><input type="radio" name="plan" value="growth" checked><span class="plan-name">Growth</span><span class="plan-price">$79<span>/month</span></span></label>
+            <label class="plan-option"><input type="radio" name="plan" value="pro"><span class="plan-name">Pro</span><span class="plan-price">$149<span>/month</span></span></label>
+          </div>
+          <p class="hint">You can review and change this before paying. See <a href="pricing.html">what each plan includes</a>.</p>
+        </fieldset>
+
+        <div id="captcha" class="hidden" style="margin-top:18px"></div>
+        <button type="submit" class="btn" id="submit-btn">Continue</button>
+        <div class="status" id="form-status" role="alert" aria-live="assertive"></div>
+      </form>
+      <p class="link-row">Already have an account? <a href="login.html">Sign in</a></p>
+    </section>
+
+    <section id="sent-view" class="hidden" aria-live="polite">
+      <h1>Check your inbox</h1>
+      <p class="lead" id="sent-message"></p>
+      <p class="hint">The link expires in 24 hours. Check your spam folder if it doesn't arrive within a few minutes.</p>
+      <button type="button" class="btn secondary" id="resend-btn">Send the link again</button>
+      <div class="status" id="resend-status" role="status" aria-live="polite"></div>
+    </section>
+  </div>
+  <p class="footer"><a href="terms-of-service.html">Terms of Service</a> · <a href="privacy-policy.html">Privacy Policy</a> · <a href="refund-policy.html">Refund Policy</a></p>
+</main>
+
+<script src="js/jantar-env.js"></script>
+<script src="js/jantar-api.js"></script>
+<script>
+"use strict";
+(function () {
+  var form = document.getElementById("signup-form");
+  var status = document.getElementById("form-status");
+  var submitBtn = document.getElementById("submit-btn");
+  var submittedEmail = "";
+  var captchaEnabled = false;
+  var captchaWidget = null;
+
+  // Cloudflare Turnstile is loaded ONLY when the backend has it enabled
+  // (it returns the public site key; the secret never leaves the server).
+  JantarApi.request("GET", "/signup/config").then(function (result) {
+    var siteKey = result.ok && result.data ? result.data.turnstile_site_key : null;
+    if (!siteKey) return;
+    captchaEnabled = true;
+    var box = document.getElementById("captcha");
+    box.classList.remove("hidden");
+    window.onJantarTurnstileLoad = function () {
+      captchaWidget = window.turnstile.render(box, { sitekey: siteKey });
+    };
+    var script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onJantarTurnstileLoad&render=explicit";
+    script.async = true;
+    document.head.appendChild(script);
+  });
+
+  function syncPlanSelection() {
+    document.querySelectorAll(".plan-option").forEach(function (option) {
+      option.classList.toggle("selected", option.querySelector("input").checked);
+    });
+  }
+  var requested = new URLSearchParams(window.location.search).get("plan");
+  if (requested && ["starter", "growth", "pro"].indexOf(requested) !== -1) {
+    document.querySelector('input[name="plan"][value="' + requested + '"]').checked = true;
+  }
+  document.querySelectorAll('input[name="plan"]').forEach(function (radio) {
+    radio.addEventListener("change", syncPlanSelection);
+  });
+  syncPlanSelection();
+
+  form.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    JantarApi.show(status, "");
+    var name = document.getElementById("restaurant-name").value.trim();
+    var email = document.getElementById("owner-email").value.trim();
+    var phone = document.getElementById("phone").value.trim();
+    var contactEmail = document.getElementById("contact-email").value.trim();
+    var captchaToken = null;
+    if (captchaEnabled) {
+      captchaToken = window.turnstile ? window.turnstile.getResponse(captchaWidget) : "";
+      if (!captchaToken) { JantarApi.show(status, "Please complete the verification check."); return; }
+    }
+    var plan = (document.querySelector('input[name="plan"]:checked') || {}).value;
+    if (!name) { JantarApi.show(status, "Please enter your restaurant's name."); return; }
+    if (!email || email.indexOf("@") < 1) { JantarApi.show(status, "Please enter a valid email address."); return; }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Sending…";
+    var result = await JantarApi.request("POST", "/signup/restaurants", {
+      restaurant_name: name, owner_email: email, plan_code: plan, phone: phone || null,
+      contact_email: contactEmail || null,
+      website: document.getElementById("website").value || null,
+      captcha_token: captchaToken
+    });
+    if (captchaEnabled && window.turnstile) window.turnstile.reset(captchaWidget);
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Continue";
+    if (!result.ok) { JantarApi.show(status, result.message); return; }
+
+    submittedEmail = email;
+    document.getElementById("sent-message").textContent = result.data.message;
+    document.getElementById("form-view").classList.add("hidden");
+    document.getElementById("sent-view").classList.remove("hidden");
+  });
+
+  document.getElementById("resend-btn").addEventListener("click", async function () {
+    var resendStatus = document.getElementById("resend-status");
+    var button = this;
+    button.disabled = true;
+    var result = await JantarApi.request("POST", "/signup/resend-verification", { email: submittedEmail });
+    button.disabled = false;
+    JantarApi.show(resendStatus, result.ok ? result.data.message : result.message, result.ok ? "info" : "error");
+  });
+})();
+</script>
+</body>
+</html>
