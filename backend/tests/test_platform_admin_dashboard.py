@@ -48,7 +48,7 @@ def _free_port():
 @pytest.fixture(scope="module")
 def api_server():
     port = _free_port()
-    cfg = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="warning")
+    cfg = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="warning", ws="none")
     server = uvicorn.Server(cfg)
 
     thread = threading.Thread(target=server.run, daemon=True)

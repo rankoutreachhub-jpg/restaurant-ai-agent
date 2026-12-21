@@ -645,6 +645,11 @@ class PendingSignup(Base):
     next_attempt_at = Column(DateTime, nullable=True)
     activation_last_attempted_at = Column(DateTime, nullable=True)
     activation_queued_at = Column(DateTime, nullable=True)
+    # Hardening Batch 2 (B2-4): how many times the CURRENT activation link
+    # has been re-delivered by a manual resend. Part of the email's
+    # Idempotency-Key (never of the token), so a resend sends a fresh email
+    # with the SAME still-valid link instead of invalidating it.
+    activation_delivery_seq = Column(Integer, nullable=False, default=0, server_default="0")
     # Start of the Resend idempotency window for the current event: the
     # first time a request for it could have reached the provider.
     activation_first_attempted_at = Column(DateTime, nullable=True)

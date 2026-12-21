@@ -57,7 +57,7 @@ from ..paddle_webhooks import PADDLE_PRICE_ID_TO_PLAN_CODE
 from ..password_hashing import hash_password, password_policy_error, verify_password
 from ..plans import PLAN_CODES, PLAN_LIMITS
 from ..rate_limit import (
-    signup_email_rate_limiter, signup_ip_rate_limiter, token_submit_ip_rate_limiter,
+    signup_email_rate_limiter, signup_ip_rate_limiter, token_submit_failures,
 )
 from ..roles import OWNER
 from ..signup_abuse import captcha_enabled, captcha_passes, enforce_global_email_budget
@@ -160,7 +160,7 @@ def _open_unverified_signup(db: Session, email: str) -> Optional[models.PendingS
     "/restaurants",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=schemas.GenericMessageOut,
-    dependencies=[Depends(signup_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(require_trusted_origin)],
 )
 def create_signup(
     data: schemas.SignupCreate,
@@ -168,14 +168,23 @@ def create_signup(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
+    ip = client_ip(request)
+    if captcha_enabled():
+        # Hardening Batch 2 (B2-1): with Turnstile on, EVERY signup must pass
+        # the challenge, which replaces the per-IP limit — behind a proxy that
+        # limit is one bucket shared by every visitor, so any script could
+        # block all real signups. Per-email limits and the global email
+        # budget below still bound how many emails can be sent.
+        if not captcha_passes(data.captcha_token, ip):
+            raise HTTPException(status_code=400, detail="Please complete the verification challenge and try again.")
+    else:
+        signup_ip_rate_limiter.check(ip, path=request.url.path, log_key=ip)
     if data.website:
         # Honeypot (review fix M3): only bots fill this hidden field. Same
         # response as a real signup; nothing is created or sent.
         record_audit_event(db, "signup.honeypot_rejected", actor_type=ACTOR_ANONYMOUS)
         db.commit()
         return {"message": _SIGNUP_ACCEPTED}
-    if not captcha_passes(data.captcha_token, client_ip(request)):
-        raise HTTPException(status_code=400, detail="Please complete the verification challenge and try again.")
     email = normalize_email(data.owner_email)
     signup_email_rate_limiter.check(f"signup:{email}", path=request.url.path)
     enforce_global_email_budget(db)
@@ -248,7 +257,7 @@ def _find_by_verification_token(db: Session, raw_token) -> Optional[models.Pendi
 @router.get(
     "/verify-email",
     response_model=schemas.TokenValidityOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter)],
+    dependencies=[Depends(token_submit_failures)],
 )
 def validate_verification_token(request: Request, db: Session = Depends(get_db)):
     """Read-only. Never consumes the token."""
@@ -272,7 +281,7 @@ def _plan_options() -> list[schemas.PlanOptionOut]:
 @router.post(
     "/verify-email/confirm",
     response_model=schemas.VerifyEmailConfirmOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(token_submit_failures), Depends(require_trusted_origin)],
 )
 def confirm_email(data: schemas.TokenSubmit, db: Session = Depends(get_db)):
     row = _find_by_verification_token(db, data.token)
@@ -314,7 +323,7 @@ def confirm_email(data: schemas.TokenSubmit, db: Session = Depends(get_db)):
 @router.post(
     "/{restaurant_id}/start-checkout",
     response_model=schemas.StartCheckoutOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(token_submit_failures), Depends(require_trusted_origin)],
 )
 def start_checkout(restaurant_id: int, data: schemas.StartCheckoutRequest, db: Session = Depends(get_db)):
     """Authorized by the continuation token, which is bound to exactly one
@@ -410,7 +419,7 @@ def _preview(found) -> schemas.ActivationPreviewOut:
 @router.get(
     "/activate",
     response_model=schemas.ActivationPreviewOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter)],
+    dependencies=[Depends(token_submit_failures)],
 )
 def validate_activation_token(request: Request, db: Session = Depends(get_db)):
     """Read-only. Never consumes the token."""
@@ -424,7 +433,7 @@ def validate_activation_token(request: Request, db: Session = Depends(get_db)):
 @router.post(
     "/activate/preview",
     response_model=schemas.ActivationPreviewOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(token_submit_failures), Depends(require_trusted_origin)],
 )
 def preview_activation(data: schemas.TokenSubmit, db: Session = Depends(get_db)):
     """Read-only, like GET /signup/activate, but with the token in a POST
@@ -439,7 +448,7 @@ def preview_activation(data: schemas.TokenSubmit, db: Session = Depends(get_db))
 @router.post(
     "/activate",
     response_model=schemas.ActivateOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(token_submit_failures), Depends(require_trusted_origin)],
 )
 def activate(data: schemas.ActivateRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     found = _find_activatable(db, data.token)
@@ -562,7 +571,7 @@ def resend_activation(
     to_attempt = []
     for row in rows:
         outcome = request_activation_resend(db, row)
-        if outcome in ("requeued_same_event", "reissued_new_event"):
+        if outcome in ("requeued_same_event", "redelivered_same_link", "reissued_new_event"):
             record_audit_event(
                 db, "signup.activation_resend_requested", actor_type=ACTOR_ANONYMOUS,
                 restaurant_id=row.restaurant_id, details={"pending_signup_id": row.id, "outcome": outcome},

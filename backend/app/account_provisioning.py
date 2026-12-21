@@ -49,13 +49,15 @@ MANUAL RECOVERY (request_activation_resend):
   - queued           → same event, same key, just made due now.
   - failed (provider definitely never accepted, link still valid)
                      → same event, same key, identical payload, requeued.
-  - sent / uncertain / link expired
-                     → an explicit NEW activation event: new event id,
-                       new token (the old link stops working immediately,
-                       so at most one valid link exists even if both
-                       emails arrive), new idempotency key. Re-sending the
-                       old event could not help: within 24h Resend would
-                       just return the cached result and deliver nothing.
+  - sent / uncertain, link still valid (Hardening Batch 2, B2-4)
+                     → the SAME link re-delivered: same event id and token
+                       (the link in the inbox keeps working), a new
+                       idempotency key "…:resend-{n}" so Resend sends a
+                       fresh email instead of returning the cached result.
+                       At most MAX_REDELIVERIES_PER_LINK times per link.
+  - link expired     → an explicit NEW activation event: new event id,
+                       new token (the old link is dead anyway), new
+                       idempotency key.
 
 RETRY POLICY: at most 5 attempts per event (a lease reclaim counts as an
 attempt). After the n-th failed attempt the next is due after
@@ -90,6 +92,8 @@ STATUS_FAILED = "failed"
 STATUS_UNCERTAIN = "uncertain"
 
 LEASE_DURATION = timedelta(seconds=60)
+# Manual re-deliveries of one still-valid activation link (B2-4).
+MAX_REDELIVERIES_PER_LINK = 5
 MAX_ACTIVATION_ATTEMPTS = 5
 RETRY_BACKOFF = (
     timedelta(minutes=1),
@@ -139,8 +143,13 @@ def derive_activation_token(pending_signup_id: int, event_id: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def activation_idempotency_key(pending_signup_id: int, event_id: str) -> str:
-    return f"activation-email:{pending_signup_id}:{event_id}"
+def activation_idempotency_key(pending_signup_id: int, event_id: str, delivery_seq: int = 0) -> str:
+    # delivery_seq 0 keeps the original key exactly (emails already in
+    # flight are unaffected); each manual re-delivery of the same link
+    # gets its own key so Resend sends it instead of returning the cached
+    # result (B2-4).
+    base = f"activation-email:{pending_signup_id}:{event_id}"
+    return base if not delivery_seq else f"{base}:resend-{delivery_seq}"
 
 
 def activation_url(token: str) -> str:
@@ -171,6 +180,7 @@ def _start_new_event(row: models.PendingSignup, now: datetime) -> None:
     row.activation_outcome_uncertain = False
     row.activation_last_error = None
     row.activation_queued_at = now
+    row.activation_delivery_seq = 0
 
 
 def queue_activation(db: Session, row: models.PendingSignup, now: Optional[datetime] = None) -> bool:
@@ -313,7 +323,7 @@ def attempt_activation_send(db: Session, row_id: int, now: Optional[datetime] = 
         email_client.send_account_activation_email(
             to_email=row.owner_email,
             activation_url=activation_url(token),
-            idempotency_key=activation_idempotency_key(row.id, row.activation_event_id),
+            idempotency_key=activation_idempotency_key(row.id, row.activation_event_id, row.activation_delivery_seq or 0),
             pending_signup_id=row.id,
         )
     except email_client.EmailSendError as exc:
@@ -447,5 +457,27 @@ def request_activation_resend(db: Session, row: models.PendingSignup, now: Optio
         row.next_attempt_at = now
         row.activation_last_error = None
         return "requeued_same_event"
+    if link_valid:
+        # Hardening Batch 2 (B2-4): the email was sent (or may have been),
+        # and its link still works. Deliver the SAME link again under a new
+        # Idempotency-Key instead of minting a new token — an anonymous
+        # "resend" request for someone's email must never invalidate the
+        # link already sitting in their inbox. Activation stays single-use
+        # (activated_at is consumed atomically), and re-deliveries per link
+        # are capped so a link can't be used to flood an inbox.
+        if (row.activation_delivery_seq or 0) >= MAX_REDELIVERIES_PER_LINK:
+            return "redelivery_limit_reached"
+        row.activation_delivery_seq = (row.activation_delivery_seq or 0) + 1
+        row.activation_status = STATUS_QUEUED
+        row.activation_attempts = 0
+        row.activation_first_attempted_at = None
+        row.activation_last_attempted_at = None
+        row.activation_lease_token = None
+        row.activation_lease_expires_at = None
+        row.activation_outcome_uncertain = False
+        row.next_attempt_at = now
+        row.activation_last_error = None
+        return "redelivered_same_link"
+    # The link has expired: only a NEW link can help.
     _start_new_event(row, now)
     return "reissued_new_event"

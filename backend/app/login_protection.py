@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 from . import models
 from .client_ip import client_ip
 from .rate_limit import login_failure_email_ip_limiter, login_failure_email_limiter, login_ip_rate_limiter
+from .signup_abuse import captcha_enabled, captcha_passes
 from .signup_tokens import utcnow
 
 DEVICE_COOKIE_NAME = "__Host-device"
@@ -65,20 +66,41 @@ def trusted_device_for(db: Session, request: Request, user: Optional[models.Admi
     return device
 
 
+SIGN_IN_CHALLENGE_REQUIRED = "sign_in_challenge_required"
+
+
 def ensure_sign_in_allowed(
-    db: Session, request: Request, email: str, user: Optional[models.AdminUser]
+    db: Session, request: Request, email: str, user: Optional[models.AdminUser],
+    captcha_token: Optional[str] = None,
 ) -> Optional[models.TrustedDevice]:
     """Raises 429 if this (untrusted) browser may not attempt a sign-in for
     this email right now. Returns the trusted device, if the request
-    presented one valid for this account (and is therefore exempt)."""
+    presented one valid for this account (and is therefore exempt).
+
+    Hardening Batch 2 (B2-1): once the per-IP failure limit is reached,
+    a sign-in that passes the Turnstile challenge (when Turnstile is
+    configured) may still proceed — behind a proxy that per-IP bucket is
+    shared by every visitor, so without this any script could stop every
+    owner on a new browser from signing in. The per-(email, IP) and
+    per-email failure limits below are NEVER bypassed, so targeted password
+    guessing stays limited. Without Turnstile the 429 is unchanged."""
     device = trusted_device_for(db, request, user)
     if device is not None:
         return device
-    # The per-IP request limiter applies only to untrusted browsers: anyone
-    # sharing the owner's IP (an office NAT — or everyone, while no trusted
-    # proxy is configured) could otherwise exhaust it to keep the owner out.
+    # The per-IP limiter applies only to untrusted browsers and counts only
+    # FAILED sign-ins (Hardening Batch 2, B2-1): behind a proxy every
+    # visitor shares one IP, so counting successful sign-ins let ordinary
+    # traffic — or anyone — exhaust it and keep everybody out.
     ip = client_ip(request)
-    login_ip_rate_limiter.check(ip, path=request.url.path, log_key=ip)
+    if login_ip_rate_limiter.is_limited(ip):
+        if not captcha_enabled():
+            login_ip_rate_limiter.throttle(ip, path=request.url.path, log_key=ip)
+        elif not captcha_passes(captcha_token, ip):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=SIGN_IN_CHALLENGE_REQUIRED,
+                headers={"Retry-After": str(login_ip_rate_limiter.window_seconds)},
+            )
     email_ip_key, email_key = _keys(request, email)
     if login_failure_email_ip_limiter.is_limited(email_ip_key) or login_failure_email_limiter.is_limited(email_key):
         raise HTTPException(
@@ -93,6 +115,7 @@ def record_sign_in_failure(request: Request, email: str, device: Optional[models
     if device is not None:
         return
     email_ip_key, email_key = _keys(request, email)
+    login_ip_rate_limiter.record(client_ip(request))
     login_failure_email_ip_limiter.record(email_ip_key)
     login_failure_email_limiter.record(email_key)
 

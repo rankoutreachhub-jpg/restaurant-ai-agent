@@ -23,6 +23,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 PREVIOUS_HEAD = "e939329b9fc1"
 PHASE1_REVISION = "b7c3d9e1f2a4"
 REVIEW_FIXES_REVISION = "f3a91c7d2b6e"
+BATCH2_REVISION = "c4e8a2d6b1f9"   # activation re-delivery counter (B2-4)
 
 _SEED_PRE_EXISTING = """
 import os, sqlalchemy as sa
@@ -65,9 +66,10 @@ e = sa.create_engine(os.environ["DATABASE_URL"])
 expect_signup = os.environ["EXPECT_PRE_SIGNUP"] == "1"
 with e.connect() as c:
     rows = c.execute(sa.text(
-        "SELECT owner_email, checkout_reference_hash, checkout_started_at FROM pending_signups")).all()
+        "SELECT owner_email, checkout_reference_hash, checkout_started_at, activation_delivery_seq"
+        " FROM pending_signups")).all()
     if expect_signup:
-        assert [tuple(r) for r in rows] == [("pre@example.com", None, None)], rows
+        assert [tuple(r) for r in rows] == [("pre@example.com", None, None, 0)], rows
     assert c.execute(sa.text("SELECT count(*) FROM trusted_devices")).scalar() == 0
     diff = compare_metadata(MigrationContext.configure(c), Base.metadata)
     assert not diff, diff
@@ -147,7 +149,7 @@ def _exercise(database_url, tmp_path):
     # Review fixes over pre-existing Phase 1 data (an in-flight signup).
     _python(env, _SEED_PHASE1_SIGNUP)
     _alembic(env, "upgrade", "head")
-    assert _alembic(env, "current").strip().endswith(f"{REVIEW_FIXES_REVISION} (head)")
+    assert _alembic(env, "current").strip().endswith(f"{BATCH2_REVISION} (head)")
     head_env = dict(env, EXPECT_PRE_SIGNUP="1")
     assert "OK" in _python(head_env, _CHECK_HEAD)
     assert "OK" in _python(env, _CHECK_PHASE1_DATA)

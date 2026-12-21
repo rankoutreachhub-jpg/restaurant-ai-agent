@@ -33,7 +33,9 @@ whatsapp_rate_limiter.check(...) directly with a key built from
 phone_number_id + the customer's phone number instead.
 """
 
+import hashlib
 import logging
+import re
 import time
 from collections import defaultdict
 from threading import Lock
@@ -44,6 +46,9 @@ from fastapi import HTTPException, Request, status
 from .client_ip import client_ip
 
 logger = logging.getLogger(__name__)
+
+# Upper bound on tracked keys before expired ones are swept (B2-1).
+MAX_TRACKED_KEYS = 50_000
 
 
 def _client_ip_key(request: Request) -> str:
@@ -102,6 +107,7 @@ class RateLimiter:
         window_start = now - self.window_seconds
 
         with self._lock:
+            self._sweep_if_large(window_start)
             hits = self._hits[key]
             while hits and hits[0] < window_start:
                 hits.pop(0)
@@ -134,14 +140,49 @@ class RateLimiter:
         that should count (e.g. FAILED logins, never successful ones)."""
         window_start = time.monotonic() - self.window_seconds
         with self._lock:
-            hits = self._hits[key]
+            hits = self._hits.get(key)  # reading never creates an entry
+            if not hits:
+                return False
             while hits and hits[0] < window_start:
                 hits.pop(0)
+            if not hits:
+                del self._hits[key]
+                return False
             return len(hits) >= self.max_requests
 
     def record(self, key: str) -> None:
+        now = time.monotonic()
         with self._lock:
-            self._hits[key].append(time.monotonic())
+            self._sweep_if_large(now - self.window_seconds)
+            self._hits[key].append(now)
+
+    def _sweep_if_large(self, window_start: float) -> None:
+        """Hardening Batch 2 (B2-1): keys come from emails, IPs and
+        credentials callers choose, so a flood of distinct keys must not
+        grow memory forever. Once the table is large, drop every key with
+        no hit inside the current window (nothing it could still limit).
+        Caller holds the lock."""
+        if len(self._hits) <= MAX_TRACKED_KEYS:
+            return
+        for stale in [k for k, h in self._hits.items() if not h or h[-1] < window_start]:
+            del self._hits[stale]
+
+    def throttle(self, key: str, path: str = "", log_key: Optional[str] = None) -> None:
+        """Raises the same 429 as check() would, without recording a hit."""
+        if self.is_limited(key):
+            self._raise_limited(path, log_key)
+
+    def _raise_limited(self, path: str, log_key: Optional[str]) -> None:
+        if log_key is not None:
+            logger.warning("Rate limit exceeded (limiter=%s client=%s path=%s)", self.name, log_key, path)
+        else:
+            logger.warning("Rate limit exceeded (limiter=%s path=%s)", self.name, path)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded: max {self.max_requests} requests "
+                   f"per {self.window_seconds} seconds. Please try again shortly.",
+            headers={"Retry-After": str(self.window_seconds)},
+        )
 
     def __call__(self, request: Request) -> None:
         # Original behavior, byte for byte: the client IP is safe to log,
@@ -154,10 +195,46 @@ class RateLimiter:
 # enough to stop a script from running up the Gemini bill.
 chat_rate_limiter = RateLimiter(max_requests=10, window_seconds=60, name="chat")
 
-# 30 requests/minute per IP across all /admin/* routes: a real admin
-# doing bulk edits won't hit this, but it bounds brute-force/flood
-# attempts against the admin API key.
-admin_rate_limiter = RateLimiter(max_requests=30, window_seconds=60, name="admin")
+# Hardening Batch 2 (B2-1). Behind a proxy whose client address can't be
+# trusted (Railway without TRUSTED_PROXY_CIDRS), every visitor shares ONE
+# IP bucket, so a per-IP admin limit let any anonymous caller throttle every
+# tenant's dashboard. Requests that present a HIGH-ENTROPY credential — a
+# scoped admin key (ra_<16 hex>.<256-bit secret>) or a session token
+# (256 bits) — are therefore limited per credential: guessing such a value
+# is infeasible, so a fresh bucket per guess gains an attacker nothing, and
+# a valid user is limited only by their own traffic. Everything else — no
+# credential, a malformed one, or the operator-chosen (possibly weak)
+# superadmin ADMIN_API_KEY — stays on the per-IP bucket, so brute-force
+# limiting of guessable keys is unchanged. Only a hash of the credential
+# is kept as the key, never the value itself.
+_SCOPED_ADMIN_KEY_RE = re.compile(r"^ra_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$")
+# Session cookie: "{prefix}_{32 hex}.{256-bit secret}" (app/sessions.py).
+_SESSION_TOKEN_RE = re.compile(r"^[a-z]+_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$")
+
+
+def _admin_key(request: Request) -> str:
+    presented = request.headers.get("x-admin-api-key")
+    if presented is not None:
+        if _SCOPED_ADMIN_KEY_RE.match(presented):
+            return "admin-key:" + hashlib.sha256(presented.encode()).hexdigest()[:32]
+        return _client_ip_key(request)
+    session = request.cookies.get("__Host-session")
+    if session and _SESSION_TOKEN_RE.match(session):
+        return "session:" + hashlib.sha256(session.encode()).hexdigest()[:32]
+    return _client_ip_key(request)
+
+
+class _AdminRateLimiter(RateLimiter):
+    def __call__(self, request: Request) -> None:
+        key = self.key_func(request)
+        # Log the client address, never the credential-derived key.
+        self.check(key, path=request.url.path, log_key=_client_ip_key(request))
+
+
+# 30 requests/minute per credential (or per IP, see above) across all
+# /admin/* routes: a real admin doing bulk edits won't hit this, but it
+# bounds brute-force/flood attempts against the admin API key.
+admin_rate_limiter = _AdminRateLimiter(max_requests=30, window_seconds=60, name="admin", key_func=_admin_key)
 
 # 10 messages/minute per (phone_number_id, customer phone number): the
 # same budget as chat_rate_limiter and for the same reason (Gemini costs
@@ -231,11 +308,43 @@ login_failure_email_ip_limiter = RateLimiter(max_requests=10, window_seconds=900
 login_failure_email_limiter = RateLimiter(max_requests=30, window_seconds=900, name="login_failure_email")
 password_reset_email_rate_limiter = RateLimiter(max_requests=3, window_seconds=3600, name="password_reset_email")
 token_submit_ip_rate_limiter = RateLimiter(max_requests=20, window_seconds=600, name="token_submit_ip")
+# Password-reset REQUESTS get their own per-IP bucket (B2-1): they used to
+# share login_ip, so spamming reset requests blocked every sign-in.
+password_reset_ip_rate_limiter = RateLimiter(max_requests=10, window_seconds=60, name="password_reset_ip")
+
+
+def failures_only(limiter: RateLimiter):
+    """FastAPI dependency (B2-1) for the single-use TOKEN endpoints.
+
+    Tokens are 256-bit random values, so this limit has no role against
+    guessing — it only slows scanners. Behind a proxy every visitor shares
+    one IP bucket, so a limit that rejected requests up front let anyone
+    block every real user's verification, activation or reset link with a
+    handful of junk requests. Instead:
+      - a request is always processed, so a VALID token always works;
+      - only FAILED requests (any 4xx except 429) are counted per IP, and
+        a failure beyond the limit is answered 429 instead of its usual
+        error — invalid submissions are still throttled and logged."""
+    def dependency(request: Request):
+        key = limiter.key_func(request)
+        try:
+            yield
+        except HTTPException as exc:
+            if 400 <= exc.status_code < 500 and exc.status_code != 429:
+                over_limit = limiter.is_limited(key)
+                limiter.record(key)
+                if over_limit:
+                    limiter._raise_limited(request.url.path, key)
+            raise
+    return dependency
+
+
+token_submit_failures = failures_only(token_submit_ip_rate_limiter)
 
 ALL_RATE_LIMITERS = (
     chat_rate_limiter, admin_rate_limiter, whatsapp_rate_limiter,
     widget_chat_rate_limiter, widget_config_rate_limiter,
     signup_ip_rate_limiter, signup_email_rate_limiter,
     login_ip_rate_limiter, login_failure_email_ip_limiter, login_failure_email_limiter,
-    password_reset_email_rate_limiter, token_submit_ip_rate_limiter,
+    password_reset_email_rate_limiter, token_submit_ip_rate_limiter, password_reset_ip_rate_limiter,
 )

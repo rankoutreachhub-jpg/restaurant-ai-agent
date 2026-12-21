@@ -689,7 +689,7 @@ def platform_resend_activation(
         details={"pending_signup_id": row.id, "outcome": outcome},
     )
     db.commit()
-    if outcome in ("requeued_same_event", "reissued_new_event"):
+    if outcome in ("requeued_same_event", "redelivered_same_link", "reissued_new_event"):
         background_tasks.add_task(attempt_activation_send_in_new_session, row.id)
     return {"outcome": outcome}
 

@@ -3,7 +3,9 @@ In-process periodic jobs, started/stopped by app/main.py's lifespan
 (Phase 1 — no Redis, no separate worker service).
 
   - Activation-email outbox sweep, every SWEEP_INTERVAL_SECONDS.
-  - Abandoned-signup cleanup, at most once per CLEANUP_INTERVAL_SECONDS.
+  - Abandoned-signup cleanup and stale auth-record pruning (expired or
+    revoked sessions, trusted devices, reset tokens), at most once per
+    CLEANUP_INTERVAL_SECONDS.
 
 Safe with any number of app instances/workers running this loop at once:
 the outbox claims rows with an atomic conditional UPDATE and every send
@@ -25,6 +27,7 @@ import logging
 import time
 
 from .account_provisioning import SWEEP_INTERVAL_SECONDS, run_activation_outbox_sweep
+from .sessions import prune_stale_auth_records
 from .signup_cleanup import cleanup_abandoned_signups
 
 logger = logging.getLogger(__name__)
@@ -48,6 +51,10 @@ async def run_background_jobs(stop_event: asyncio.Event, interval_seconds: float
                 await asyncio.to_thread(cleanup_abandoned_signups)
             except Exception:
                 logger.exception("Abandoned-signup cleanup iteration failed")
+            try:
+                await asyncio.to_thread(prune_stale_auth_records)
+            except Exception:
+                logger.exception("Stale auth-record pruning iteration failed")
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)

@@ -74,7 +74,7 @@ def _free_port():
 def api_server():
     """Serves the real app/main.py app over actual HTTP, in a background thread."""
     port = _free_port()
-    config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="warning")
+    config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="warning", ws="none")
     server = uvicorn.Server(config)
 
     thread = threading.Thread(target=server.run, daemon=True)

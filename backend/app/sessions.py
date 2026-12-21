@@ -186,3 +186,47 @@ def mark_no_store(response: Response) -> None:
 def clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=True, httponly=True, samesite="lax")
     response.delete_cookie(CSRF_COOKIE_NAME, path="/", secure=True, httponly=False, samesite="lax")
+
+
+# --- Stale auth-record pruning (Hardening Batch 2, B2-6) ---
+# Revoked/expired sessions and spent reset tokens can never authenticate
+# again; they are kept for AUTH_RECORD_RETENTION (incident investigation,
+# alongside the audit trail) and then deleted so the tables stay small.
+AUTH_RECORD_RETENTION = timedelta(days=30)
+
+
+def prune_stale_auth_records(now=None, session_factory=None) -> dict:
+    """Deletes sessions revoked or expired more than AUTH_RECORD_RETENTION
+    ago, expired trusted devices, and password-reset tokens that expired
+    more than AUTH_RECORD_RETENTION ago. Only rows that can no longer
+    authenticate are ever touched. Returns the counts deleted."""
+    from sqlalchemy import delete, or_
+
+    from .database import SessionLocal
+
+    now = now or utcnow()
+    cutoff = now - AUTH_RECORD_RETENTION
+    db = (session_factory or SessionLocal)()
+    try:
+        sessions = db.execute(
+            delete(models.AdminSession)
+            .where(or_(models.AdminSession.expires_at < cutoff, models.AdminSession.revoked_at < cutoff))
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        devices = db.execute(
+            delete(models.TrustedDevice)
+            .where(models.TrustedDevice.expires_at < now)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        reset_tokens = db.execute(
+            delete(models.PasswordResetToken)
+            .where(models.PasswordResetToken.expires_at < cutoff)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        db.commit()
+    finally:
+        db.close()
+    result = {"sessions": sessions, "trusted_devices": devices, "password_reset_tokens": reset_tokens}
+    if any(result.values()):
+        logger.info("Pruned stale auth records %s", result)
+    return result

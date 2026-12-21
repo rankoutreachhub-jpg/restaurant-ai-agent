@@ -303,10 +303,12 @@ def test_dead_sender_on_final_attempt_is_finalized_as_uncertain(db, fake):
     assert row.activation_lease_token is None
 
 
-def test_safe_manual_recovery_of_an_expired_uncertain_event_issues_a_new_event(https_client, db, fake):
-    # Anchored to the real clock: the final /signup/activate/preview calls
-    # use real time, so with the fixed T0 the new 72h link would itself
-    # have expired once T0 + 25h + 72h passed (2026-12-21 13:00 UTC).
+def test_safe_manual_recovery_of_an_uncertain_event_redelivers_the_still_valid_link(https_client, db, fake):
+    # Hardening Batch 2 (B2-4). The 24h automatic window has closed with an
+    # "uncertain" outcome, but the LINK is still valid (72h): a manual
+    # resend re-delivers that same link under a new Idempotency-Key, so the
+    # recipient gets a fresh email and any earlier copy keeps working.
+    # Anchored to the real clock (the preview calls use real time).
     start = utcnow() - timedelta(hours=25)
     row_id, email = make_queued(db, now=start)
     fake.script = ["accept_then_timeout"]
@@ -317,15 +319,33 @@ def test_safe_manual_recovery_of_an_expired_uncertain_event_issues_a_new_event(h
     old_event, old_key = old.activation_event_id, f"activation-email:{old.id}:{old.activation_event_id}"
     old_token = fake.last_token_for(email, "Activate")
 
-    assert outbox.request_activation_resend(db, old, now=late) == "reissued_new_event"
+    assert outbox.request_activation_resend(db, old, now=late) == "redelivered_same_link"
     db.commit()
     assert send(row_id, late) == "sent"
     new = load(db, row_id)
-    assert new.activation_event_id != old_event
-    assert fake.calls[-1]["key"] != old_key
+    assert new.activation_event_id == old_event
+    assert fake.calls[-1]["key"] == old_key + ":resend-1"
+    assert fake.last_token_for(email, "Activate") == old_token
+    assert https_client.post("/signup/activate/preview", json={"token": old_token}, headers={"Origin": ORIGIN}).status_code == 200
+
+
+def test_manual_recovery_after_the_link_expired_issues_a_new_link(https_client, db, fake):
+    # The link itself has expired (72h): only a NEW link can help, and the
+    # old one stays dead.
+    start = utcnow() - timedelta(hours=80)
+    row_id, email = make_queued(db, now=start)
+    assert send(row_id, start) == "sent"
+    old = load(db, row_id)
+    old_event = old.activation_event_id
+    old_token = fake.last_token_for(email, "Activate")
+    now = utcnow()
+    assert outbox.request_activation_resend(db, old, now=now) == "reissued_new_event"
+    db.commit()
+    assert send(row_id, now) == "sent"
+    new = load(db, row_id)
+    assert new.activation_event_id != old_event and new.activation_delivery_seq == 0
     new_token = fake.last_token_for(email, "Activate")
     assert new_token != old_token
-    # Only the newest link can activate.
     assert https_client.post("/signup/activate/preview", json={"token": old_token}, headers={"Origin": ORIGIN}).status_code == 400
     assert https_client.post("/signup/activate/preview", json={"token": new_token}, headers={"Origin": ORIGIN}).status_code == 200
 
@@ -362,16 +382,22 @@ def test_manual_resend_of_a_queued_event_just_makes_it_due_now(db, fake):
     assert len(keys(fake)) == 1
 
 
-def test_resend_after_a_sent_email_issues_a_new_event_with_a_distinct_key(db, fake):
-    row_id, _ = make_queued(db)
+def test_resend_after_a_sent_email_redelivers_the_same_link_with_a_distinct_key(db, fake):
+    # Hardening Batch 2 (B2-4): the link is still valid, so the resend
+    # delivers the SAME link (same event, same token) in a fresh email —
+    # a distinct Idempotency-Key, so Resend really sends it.
+    row_id, email = make_queued(db)
     send(row_id, T0)
     row = load(db, row_id)
-    first_key = fake.calls[-1]["key"]
-    assert outbox.request_activation_resend(db, row, now=T0 + timedelta(hours=1)) == "reissued_new_event"
+    first_key, first_event = fake.calls[-1]["key"], row.activation_event_id
+    first_token = fake.last_token_for(email, "Activate")
+    assert outbox.request_activation_resend(db, row, now=T0 + timedelta(hours=1)) == "redelivered_same_link"
     db.commit()
     send(row_id, T0 + timedelta(hours=1))
     assert fake.calls[-1]["key"] != first_key
     assert len(fake.dispatched) == 2
+    assert load(db, row_id).activation_event_id == first_event
+    assert fake.last_token_for(email, "Activate") == first_token
 
 
 def test_customer_resend_endpoint_uses_the_same_policy(client, db, fake):

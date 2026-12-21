@@ -21,6 +21,7 @@
       <input type="email" id="email" autocomplete="username" maxlength="254" required>
       <label for="password">Password</label>
       <input type="password" id="password" autocomplete="current-password" maxlength="1024" required>
+      <div id="captcha" class="hidden" style="margin-top:18px"></div>
       <button type="submit" class="btn" id="login-btn">Sign in</button>
       <div class="status" id="login-status" role="alert" aria-live="assertive"></div>
     </form>
@@ -35,6 +36,30 @@
 <script>
 "use strict";
 (function () {
+  // Verification challenge (Hardening Batch 2, B2-1): when many failed
+  // sign-ins come from the same network, the API asks for a Cloudflare
+  // Turnstile check instead of refusing everyone. The widget is loaded only
+  // then, using the same public site key as the signup page.
+  var captchaWidget = null;
+
+  function showChallenge() {
+    var box = document.getElementById("captcha");
+    if (captchaWidget !== null || box.getAttribute("data-loading")) return;
+    box.setAttribute("data-loading", "1");
+    JantarApi.request("GET", "/signup/config").then(function (config) {
+      var siteKey = config.ok && config.data ? config.data.turnstile_site_key : null;
+      if (!siteKey) return;
+      box.classList.remove("hidden");
+      window.onJantarTurnstileLoad = function () {
+        captchaWidget = window.turnstile.render(box, { sitekey: siteKey });
+      };
+      var script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onJantarTurnstileLoad&render=explicit";
+      script.async = true;
+      document.head.appendChild(script);
+    });
+  }
+
   document.getElementById("login-form").addEventListener("submit", async function (event) {
     event.preventDefault();
     var status = document.getElementById("login-status");
@@ -45,11 +70,22 @@
     var button = document.getElementById("login-btn");
     button.disabled = true;
     button.textContent = "Signing in…";
-    var result = await JantarApi.request("POST", "/auth/login", { email: email, password: passwordField.value });
+    var body = { email: email, password: passwordField.value };
+    if (captchaWidget !== null && window.turnstile) {
+      var token = window.turnstile.getResponse(captchaWidget);
+      if (token) body.captcha_token = token;
+    }
+    var result = await JantarApi.request("POST", "/auth/login", body);
     button.disabled = false;
     button.textContent = "Sign in";
+    if (captchaWidget !== null && window.turnstile) window.turnstile.reset(captchaWidget);
     if (!result.ok) {
       passwordField.value = "";
+      if (result.status === 429 && result.data && result.data.detail === "sign_in_challenge_required") {
+        showChallenge();
+        JantarApi.show(status, "Many sign-in attempts are coming from your network. Please complete the verification below, then sign in again.");
+        return;
+      }
       JantarApi.show(status, result.message);
       return;
     }

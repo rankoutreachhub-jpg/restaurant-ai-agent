@@ -773,6 +773,9 @@ class ActivateOut(AuthSessionOut):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=1024)
+    # Cloudflare Turnstile token (Hardening Batch 2, B2-1): only consulted
+    # when the shared per-IP failure limit has been reached.
+    captcha_token: Optional[str] = Field(default=None, max_length=4096)
 
 
 class PasswordResetConfirm(BaseModel):
@@ -782,6 +785,28 @@ class PasswordResetConfirm(BaseModel):
 
 class CsrfTokenOut(BaseModel):
     csrf_token: str
+
+
+# --- Session lifecycle (Hardening Batch 2, B2-6) ---
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=1024)
+    new_password: str = Field(..., min_length=1, max_length=1024)
+
+
+class SessionOut(BaseModel):
+    """One of the caller's OWN active sessions. Never includes the session
+    id or any secret/hash — only the numeric row id used to revoke it."""
+    id: int
+    created_at: Optional[datetime] = None
+    last_seen_at: Optional[datetime] = None
+    expires_at: datetime
+    user_agent: Optional[str] = None
+    current: bool
+
+
+class SessionListOut(BaseModel):
+    sessions: List[SessionOut]
 
 
 class PendingSignupAdminOut(BaseModel):

@@ -34,8 +34,7 @@ from ..password_hashing import (
     burn_equivalent_verify_time, hash_password, needs_rehash, password_policy_error, verify_password,
 )
 from ..rate_limit import (
-    login_ip_rate_limiter, password_reset_email_rate_limiter,
-    token_submit_ip_rate_limiter,
+    password_reset_email_rate_limiter, password_reset_ip_rate_limiter, token_submit_failures,
 )
 from ..sessions import (
     CSRF_COOKIE_NAME, SESSION_MAX_AGE_SECONDS, clear_auth_cookies, create_session, mark_no_store, new_csrf_token,
@@ -92,7 +91,7 @@ def login(data: schemas.LoginRequest, request: Request, response: Response, db: 
     user = db.query(models.AdminUser).filter(models.AdminUser.email == email).first()
     # Failed attempts only, per (email, IP) and per email; a browser with a
     # trusted-device cookie for this account is exempt (review fix M1).
-    device = ensure_sign_in_allowed(db, request, email, user)
+    device = ensure_sign_in_allowed(db, request, email, user, captcha_token=data.captcha_token)
 
     if user is None or not user.is_active or not user.password_hash:
         burn_equivalent_verify_time()
@@ -154,6 +153,116 @@ def logout_all(
     return {"message": "Signed out of all sessions."}
 
 
+def _require_session(current_admin: AdminIdentity) -> None:
+    if current_admin.auth_method != AUTH_SESSION:
+        raise HTTPException(status_code=400, detail="This action requires a signed-in session.")
+
+
+def _active_sessions_query(db: Session, user: models.AdminUser):
+    now = utcnow()
+    query = db.query(models.AdminSession).filter(
+        models.AdminSession.admin_user_id == user.id,
+        models.AdminSession.revoked_at.is_(None),
+        models.AdminSession.expires_at > now,
+    )
+    if user.password_updated_at is not None:  # older sessions are already invalid
+        query = query.filter(models.AdminSession.created_at >= user.password_updated_at)
+    return query
+
+
+@router.get("/sessions", response_model=schemas.SessionListOut)
+def list_sessions(
+    response: Response,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """Hardening Batch 2 (B2-6): the caller's OWN active sessions only —
+    the query is scoped to their admin_user_id, never a request value."""
+    _require_session(current_admin)
+    mark_no_store(response)
+    user = db.query(models.AdminUser).filter(models.AdminUser.id == current_admin.admin_user_id).one()
+    rows = _active_sessions_query(db, user).order_by(models.AdminSession.created_at.desc()).all()
+    return {"sessions": [
+        schemas.SessionOut(id=r.id, created_at=r.created_at, last_seen_at=r.last_seen_at, expires_at=r.expires_at,
+                           user_agent=r.user_agent, current=r.id == current_admin.session_db_id)
+        for r in rows
+    ]}
+
+
+@router.post("/sessions/{session_row_id}/revoke", response_model=schemas.GenericMessageOut)
+def revoke_own_session(
+    session_row_id: int,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """Revokes ONE of the caller's own sessions (B2-6). Another user's
+    session, or one that doesn't exist, is the same 404 — nothing is
+    revealed and nothing is changed. CSRF is enforced by get_current_admin."""
+    _require_session(current_admin)
+    row = (
+        db.query(models.AdminSession)
+        .filter(models.AdminSession.id == session_row_id,
+                models.AdminSession.admin_user_id == current_admin.admin_user_id,
+                models.AdminSession.revoked_at.is_(None))
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    revoke_session(db, row.id)
+    current = row.id == current_admin.session_db_id
+    record_audit_event(db, "auth.session_revoked", actor=current_admin,
+                       details={"session_row_id": row.id, "current": current})
+    db.commit()
+    if current:
+        clear_auth_cookies(response)
+    return {"message": "Session signed out."}
+
+
+@router.post("/change-password", response_model=schemas.AuthSessionOut)
+def change_password(
+    data: schemas.PasswordChangeRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """Hardening Batch 2 (B2-6). Requires a signed-in session (CSRF checked
+    by get_current_admin) AND the current password — a stolen session alone
+    cannot change it, and wrong guesses count against the same failed
+    sign-in limits as the login form. On success, exactly like a password
+    reset: every session and trusted device of the account is revoked
+    (password_updated_at also invalidates any session created before it);
+    this browser then gets a brand-new session and CSRF token."""
+    _require_session(current_admin)
+    mark_no_store(response)
+    user = db.query(models.AdminUser).filter(models.AdminUser.id == current_admin.admin_user_id).one()
+    device = ensure_sign_in_allowed(db, request, user.email, user)
+    if not verify_password(data.current_password, user.password_hash):
+        record_sign_in_failure(request, user.email, device)
+        record_audit_event(db, "auth.password_change_failed", actor=current_admin)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Your current password is incorrect.")
+    policy_error = password_policy_error(data.new_password)
+    if policy_error:
+        raise HTTPException(status_code=422, detail=policy_error)
+    if verify_password(data.new_password, user.password_hash):
+        raise HTTPException(status_code=422, detail="Choose a password different from your current one.")
+
+    user.password_hash = hash_password(data.new_password)
+    user.password_updated_at = utcnow()
+    revoked = revoke_all_sessions(db, user.id)
+    revoke_trusted_devices(db, user.id)
+    if device is not None:
+        db.expunge(device)  # bulk-deleted above; never reuse the stale object
+    body = start_authenticated_session(db, user, request, response)
+    remember_device(db, response, user, None)
+    record_audit_event(db, "auth.password_changed", actor=current_admin, details={"sessions_revoked": revoked})
+    db.commit()
+    logger.info("Password changed (admin_user_id=%s sessions_revoked=%s)", user.id, revoked)
+    return body
+
+
 @router.get("/csrf", response_model=schemas.CsrfTokenOut)
 def get_csrf_token(request: Request, response: Response, db: Session = Depends(get_db)):
     """Lets a reloaded page re-obtain the CSRF token for its existing
@@ -190,7 +299,7 @@ def _send_password_reset_email(email: str, token: str, admin_user_id: int) -> No
     "/request-password-reset",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=schemas.GenericMessageOut,
-    dependencies=[Depends(login_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(password_reset_ip_rate_limiter), Depends(require_trusted_origin)],
 )
 def request_password_reset(
     data: schemas.EmailOnlyRequest,
@@ -227,7 +336,7 @@ def request_password_reset(
 @router.post(
     "/reset-password",
     response_model=schemas.GenericMessageOut,
-    dependencies=[Depends(token_submit_ip_rate_limiter), Depends(require_trusted_origin)],
+    dependencies=[Depends(token_submit_failures), Depends(require_trusted_origin)],
 )
 def reset_password(data: schemas.PasswordResetConfirm, response: Response, db: Session = Depends(get_db)):
     policy_error = password_policy_error(data.new_password)

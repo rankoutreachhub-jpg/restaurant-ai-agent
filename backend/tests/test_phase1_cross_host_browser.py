@@ -94,7 +94,7 @@ def two_host_servers(tls_files):
     patch.setattr(config, "CREDENTIALED_ORIGINS", [FRONTEND])
 
     api = uvicorn.Server(uvicorn.Config(
-        fastapi_app, host=API_IP, port=443, log_level="warning",
+        fastapi_app, host=API_IP, port=443, log_level="warning", ws="none",
         ssl_certfile=str(cert), ssl_keyfile=str(key),
     ))
     api_thread = threading.Thread(target=api.run, daemon=True)

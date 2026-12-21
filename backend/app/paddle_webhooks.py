@@ -64,6 +64,8 @@ _is_stale_for_subscription.
 
 import hashlib
 import hmac
+import re
+import time
 import json
 import logging
 from datetime import datetime
@@ -134,26 +136,75 @@ def verify_paddle_signature(raw_body: bytes, signature_header: str) -> bool:
     """
     if not config.PADDLE_WEBHOOK_SECRET:
         return False
-    if not signature_header:
+    parsed = _parse_signature_header(signature_header)
+    if parsed is None:
         return False
+    ts, candidates = parsed
 
-    parts: dict[str, str] = {}
-    for item in signature_header.split(";"):
-        if "=" not in item:
-            continue
-        key, _, value = item.partition("=")
-        parts[key.strip()] = value.strip()
-
-    ts = parts.get("ts")
-    h1 = parts.get("h1")
-    if not ts or not h1:
-        return False
-
-    signed_payload = ts.encode("utf-8") + b":" + raw_body
+    signed_payload = ts.encode("ascii") + b":" + raw_body
     expected = hmac.new(
         config.PADDLE_WEBHOOK_SECRET.encode("utf-8"), signed_payload, hashlib.sha256
     ).hexdigest()
-    return hmac.compare_digest(expected, h1)
+    # Paddle may send more than one h1 (e.g. while a secret is rotated);
+    # any one matching is enough. Every candidate is compared in constant
+    # time, without stopping early.
+    matched = False
+    for candidate in candidates:
+        matched |= hmac.compare_digest(expected, candidate)
+    if not matched:
+        return False
+    # Hardening Batch 2, B2-3: the signature itself must be fresh. Paddle
+    # signs every delivery attempt at send time (its SDKs allow only 5 s),
+    # so a late or retried EVENT still arrives with a fresh signature; only
+    # a captured-and-replayed request carries an old one. This checks the
+    # signature timestamp, never the event's occurred_at, and event_id
+    # de-duplication still makes any replay inside the window a no-op.
+    age = time.time() - int(ts)
+    if age > PADDLE_SIGNATURE_MAX_AGE_SECONDS or -age > PADDLE_SIGNATURE_MAX_FUTURE_SKEW_SECONDS:
+        logger.warning("Paddle webhook signature timestamp outside the allowed window (age=%.0fs)", age)
+        return False
+    return True
+
+
+# Hardening Batch 2, B2-2: a malformed header is an authentication failure
+# (401), never an exception (500). Only plain ASCII "key=value" parts are
+# accepted, exactly one ts, and h1 values that are 64 hex characters.
+_MAX_SIGNATURE_HEADER_LENGTH = 1024
+# Signature freshness window (B2-3): more lenient than Paddle's SDK default
+# of 5 s to tolerate ordinary clock drift, still bounding replays.
+PADDLE_SIGNATURE_MAX_AGE_SECONDS = 300
+PADDLE_SIGNATURE_MAX_FUTURE_SKEW_SECONDS = 60
+_MAX_H1_VALUES = 4
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_TS_RE = re.compile(r"^[0-9]{1,12}$")
+
+
+def _parse_signature_header(signature_header):
+    """Returns (ts, [h1, ...]) with h1 values lower-cased, or None."""
+    if not isinstance(signature_header, str) or not signature_header:
+        return None
+    if len(signature_header) > _MAX_SIGNATURE_HEADER_LENGTH or not signature_header.isascii():
+        return None
+    ts_values, h1_values = [], []
+    for item in signature_header.split(";"):
+        if not item.strip():
+            continue  # tolerate a stray/trailing ";"
+        key, sep, value = item.partition("=")
+        if not sep:
+            return None
+        key, value = key.strip(), value.strip()
+        if key == "ts":
+            ts_values.append(value)
+        elif key == "h1":
+            h1_values.append(value)
+        # Unknown keys (future signature schemes) are ignored.
+    if len(ts_values) != 1 or not _TS_RE.match(ts_values[0]):
+        return None
+    if not h1_values or len(h1_values) > _MAX_H1_VALUES:
+        return None
+    if not all(_HEX64_RE.match(h) for h in h1_values):
+        return None
+    return ts_values[0], [h.lower() for h in h1_values]
 
 
 def _parse_paddle_timestamp(value: Optional[str]) -> Optional[datetime]:

@@ -71,4 +71,8 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
 # for how to configure this correctly for Railway or another reverse
 # proxy). Nothing here needs to change to support that — it's a plain
 # environment variable, not a CLI flag, so it's set per-environment.
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT"]
+# --ws none (Hardening Batch 2): this app serves no WebSocket endpoints, so
+# uvicorn's WebSocket support stays off. That removes an unused protocol
+# surface and stops uvicorn 0.30 from importing the deprecated
+# websockets.legacy API (removed in a future websockets release).
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws none"]
