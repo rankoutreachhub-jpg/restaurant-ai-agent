@@ -95,23 +95,29 @@
     JantarApi.show(status, "");
     var selected = container.querySelector('input[name="plan"]:checked');
     if (!selected) { JantarApi.show(status, "Please choose a plan."); return; }
-    if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !JantarEnv.initPaddle().ok) {
-      JantarApi.show(status, "Secure checkout couldn't load. Please disable any ad-blocker for this page and try again.");
-      return;
-    }
+    // Each failure gets its real cause: only a missing Paddle.js script
+    // mentions ad-blockers; configuration problems say so instead.
+    var paddle = JantarEnv.initPaddle();
+    if (!paddle.ok) { JantarApi.show(status, JantarEnv.checkoutErrorMessage(paddle.reason)); return; }
     button.disabled = true;
     button.textContent = "Preparing checkout…";
+    // Our Paddle environment goes with the request: the backend refuses a
+    // mismatch BEFORE recording anything or issuing a checkout token.
     var result = await JantarApi.request("POST", "/signup/" + encodeURIComponent(signup.restaurant_id) + "/start-checkout", {
       continuation_token: signup.continuation_token,
-      plan_code: selected.value
+      plan_code: selected.value,
+      paddle_environment: paddle.environment
     });
     button.disabled = false;
     button.textContent = "Continue to secure checkout";
-    if (!result.ok) { JantarApi.show(status, result.message); return; }
-    // The backend's Paddle environment must match this page's: a sandbox
-    // price must never open in a live checkout, or vice versa.
+    if (!result.ok) {
+      var mismatch = result.status === 409 && result.data && result.data.detail === "checkout_environment_mismatch";
+      JantarApi.show(status, mismatch ? JantarEnv.checkoutErrorMessage("backend_environment_mismatch") : result.message);
+      return;
+    }
+    // Defence in depth: the backend's reported environment must match too.
     if (!JantarEnv.checkoutAllowed(result.data.paddle_environment)) {
-      JantarApi.show(status, "Checkout is not available on this site right now. Please contact support.");
+      JantarApi.show(status, JantarEnv.checkoutErrorMessage("backend_environment_mismatch"));
       return;
     }
 

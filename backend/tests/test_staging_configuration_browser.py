@@ -343,7 +343,9 @@ def _plan_confirmation(open_page, backend_environment, price_id):
 def test_signup_checkout_refuses_a_backend_in_the_other_paddle_environment(open_page):
     page, net = _plan_confirmation(open_page, "production", LIVE_IDS["growth"])
     assert page.evaluate("window.__paddle.open") == []
-    assert "not available" in page.inner_text("#checkout-status")
+    # (This mock backend ignores the page's paddle_environment, like an older
+    # backend would, so the page's own post-response check must catch it.)
+    assert "payment settings don't match" in page.inner_text("#checkout-status")
     assert net.api_hosts_contacted() == {STAGING_API_HOST}
 
 

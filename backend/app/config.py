@@ -312,6 +312,55 @@ ACTIVATION_TOKEN_SECRET = os.getenv("ACTIVATION_TOKEN_SECRET", "").strip()
 # production site. Left unset, those emails are not sent.
 FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "").strip().rstrip("/")
 
+# Batch 1, S3: FRONTEND_BASE_URL must be exactly one of the credentialed
+# origins this backend trusts, and a Jantar production/staging frontend may
+# only be configured on a backend in the matching Paddle environment — so a
+# production backend can never email links to the staging site (which would
+# send production activation/reset tokens to staging), and vice versa.
+JANTAR_PRODUCTION_FRONTENDS = ("https://jantarai.com", "https://www.jantarai.com")
+JANTAR_STAGING_FRONTENDS = ("https://staging.jantarai.com",)
+
+
+def frontend_base_url_problems(url, credentialed_origins, paddle_environment):
+    """Pure function (unit-tested): returns a list of problems, empty when
+    FRONTEND_BASE_URL is unset (signup emails are then simply not sent)
+    or consistent."""
+    from urllib.parse import urlparse
+
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        return []
+    parsed = urlparse(url)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.path or parsed.params or parsed.query or parsed.fragment
+        or parsed.username is not None or parsed.password is not None
+    ):
+        return ["FRONTEND_BASE_URL must be an origin such as https://jantarai.com "
+                "(scheme and host only — no path, query or credentials)."]
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1"):
+        return ["FRONTEND_BASE_URL must use https (plain http is allowed only for localhost development)."]
+    problems = []
+    if url not in {origin.rstrip("/") for origin in credentialed_origins}:
+        problems.append(
+            f"FRONTEND_BASE_URL ({url}) is not in ALLOWED_ORIGINS as a credentialed origin: "
+            "emailed links would open a site this backend does not trust. Add it to "
+            "ALLOWED_ORIGINS or correct FRONTEND_BASE_URL."
+        )
+    if url in JANTAR_STAGING_FRONTENDS and paddle_environment != "sandbox":
+        problems.append(
+            "FRONTEND_BASE_URL is the staging frontend on a production backend "
+            "(PADDLE_ENVIRONMENT is not sandbox). Use the production frontend URL here, "
+            "or configure this backend as staging."
+        )
+    if url in JANTAR_PRODUCTION_FRONTENDS and paddle_environment != "production":
+        problems.append(
+            "FRONTEND_BASE_URL is the production frontend on a sandbox backend "
+            "(PADDLE_ENVIRONMENT=sandbox). Use the staging frontend URL here."
+        )
+    return problems
+
 # --- Signup anti-abuse (review fix M3; see app/signup_abuse.py) ---
 # Platform-wide cap on signup-related emails per rolling hour, counted
 # from the durable audit trail (holds across instances/restarts).
@@ -511,6 +560,7 @@ def validate_config():
     # Paddle environment / price ids: a wrong account or a half-configured
     # sandbox must stop the server, never run against the wrong prices.
     problems.extend(PADDLE_CONFIG_PROBLEMS)
+    problems.extend(frontend_base_url_problems(FRONTEND_BASE_URL, CREDENTIALED_ORIGINS, PADDLE_ENVIRONMENT))
     if PADDLE_ENVIRONMENT == "sandbox" and not PADDLE_CONFIG_PROBLEMS:
         print("NOTE: PADDLE_ENVIRONMENT=sandbox — Paddle test payments only (staging).")
 

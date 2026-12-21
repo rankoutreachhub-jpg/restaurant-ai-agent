@@ -73,6 +73,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/signup", tags=["Signup"])
 
 CHECKOUT_ACCESS_TTL = timedelta(hours=24)
+CHECKOUT_ENVIRONMENT_MISMATCH = "checkout_environment_mismatch"
 PLAN_CODE_TO_PADDLE_PRICE_ID = {plan: price for price, plan in PADDLE_PRICE_ID_TO_PLAN_CODE.items()}
 # Empty only when the Paddle configuration is invalid, in which case
 # validate_config() has already refused to start the server.
@@ -347,6 +348,17 @@ def start_checkout(restaurant_id: int, data: schemas.StartCheckoutRequest, db: S
     subscription = db.query(models.Subscription).filter(models.Subscription.restaurant_id == restaurant_id).one()
     if subscription.status != PENDING_STATUS:
         raise HTTPException(status_code=409, detail="This restaurant's subscription is already set up.")
+    if data.paddle_environment is not None and data.paddle_environment != config.PADDLE_ENVIRONMENT:
+        # Batch 1, S1: a page in the other Paddle environment (e.g. a
+        # sandbox page in front of a production backend) can never open
+        # this checkout, so refuse before changing the plan, marking the
+        # signup as "entered checkout" (which would exempt it from the
+        # abandoned-signup cleanup) or issuing a checkout token.
+        logger.warning(
+            "Signup checkout refused: page Paddle environment %s != backend %s (restaurant_id=%s)",
+            data.paddle_environment, config.PADDLE_ENVIRONMENT, restaurant_id,
+        )
+        raise HTTPException(status_code=409, detail=CHECKOUT_ENVIRONMENT_MISMATCH)
 
     subscription.plan_code = data.plan_code
     if row.checkout_started_at is None:

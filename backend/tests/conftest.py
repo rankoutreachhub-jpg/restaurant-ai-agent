@@ -44,6 +44,14 @@ os.environ.setdefault("PADDLE_CHECKOUT_TOKEN_SECRET", "test-paddle-checkout-toke
 # email; tests that exercise sending stub app.email_client.httpx.post.
 os.environ.setdefault("ACTIVATION_TOKEN_SECRET", "test-activation-token-secret-not-real-0000000000")
 os.environ.setdefault("FRONTEND_BASE_URL", "https://frontend.test")
+# Batch 1, S3: FRONTEND_BASE_URL must be one of the allowed credentialed
+# origins, so the test configuration lists it alongside the usual local
+# development origins (the defaults from app/config.py).
+os.environ.setdefault(
+    "ALLOWED_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5500,http://127.0.0.1:5500,"
+    "http://localhost:8000,http://127.0.0.1:8000,null,https://frontend.test",
+)
 os.environ["BACKGROUND_JOBS_ENABLED"] = "false"
 
 _db_fd, _db_path = tempfile.mkstemp(suffix=".db")

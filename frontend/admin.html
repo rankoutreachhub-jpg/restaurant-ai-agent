@@ -1300,23 +1300,36 @@ async function loadSubscriptionTab() {
       <h3>Manage billing</h3>
       <p>${upgradeButtonsHtml}</p>
       <p class="checkout-error" id="subscription-checkout-error">
-        Checkout couldn't load just now. Please try again, or email us at
+        <span id="subscription-checkout-error-message">Checkout couldn't load just now. Please try again.</span>
+        Need help? Email us at
         <a href="mailto:rankoutreachhub@gmail.com">rankoutreachhub@gmail.com</a>.
       </p>
     </div>`;
+}
+
+// Shows the checkout error with its real cause (Batch 1, S2). reason is a
+// js/jantar-env.js reason code, or null for "our own API call failed".
+function showAdminCheckoutError(reason) {
+  const errorEl = document.getElementById("subscription-checkout-error");
+  const messageEl = document.getElementById("subscription-checkout-error-message");
+  if (messageEl) {
+    messageEl.textContent = reason
+      ? window.JantarEnv.checkoutErrorMessage(reason)
+      : "Checkout couldn't load just now. Please try again.";
+  }
+  if (errorEl) errorEl.classList.add("visible");
 }
 
 async function startAdminPaddleCheckout(planKey) {
   const errorEl = document.getElementById("subscription-checkout-error");
   if (errorEl) errorEl.classList.remove("visible");
 
-  if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !window.JantarEnv.initPaddle().ok) {
-    // Same graceful-fallback stance as frontend/pricing.html -- an
-    // ad-blocker/privacy extension blocking paddle.js, the network
-    // request for it failing, or the runtime config endpoint not
-    // having supplied a live token yet, must fail visibly, never
-    // silently.
-    if (errorEl) errorEl.classList.add("visible");
+  // Same graceful-fallback stance as frontend/pricing.html: fail visibly,
+  // never silently, and name the real cause -- only a genuinely missing
+  // paddle.js mentions ad-blockers.
+  const paddle = window.JantarEnv.initPaddle();
+  if (!paddle.ok) {
+    showAdminCheckoutError(paddle.reason);
     return;
   }
 
@@ -1329,15 +1342,19 @@ async function startAdminPaddleCheckout(planKey) {
   try {
     response = await api(`/admin/restaurant/${currentRestaurantId}/checkout-session`, { method: "POST" });
   } catch (e) {
-    if (errorEl) errorEl.classList.add("visible");
+    showAdminCheckoutError(null);
     return;
   }
   if (!response.ok) { showGlobalError(await describeError(response, "Could not start checkout.")); return; }
   const { checkout_token, price_ids, paddle_environment } = await response.json();
   // Never open a checkout against a different Paddle environment than
   // this page's (e.g. a sandbox backend behind a production page).
-  if (!window.JantarEnv.checkoutAllowed(paddle_environment) || !price_ids || !price_ids[planKey]) {
-    if (errorEl) errorEl.classList.add("visible");
+  if (!window.JantarEnv.checkoutAllowed(paddle_environment)) {
+    showAdminCheckoutError("backend_environment_mismatch");
+    return;
+  }
+  if (!price_ids || !price_ids[planKey]) {
+    showAdminCheckoutError("missing_price_ids");
     return;
   }
 

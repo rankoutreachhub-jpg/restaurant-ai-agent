@@ -287,7 +287,8 @@
 
   <p class="cta-note">Secure checkout powered by Paddle. To change or cancel your plan, contact us — see our <a href="refund-policy.html">Refund Policy</a>.</p>
   <p class="checkout-error" id="checkout-error">
-    Checkout couldn't load just now. Please try again, or email us at
+    <span id="checkout-error-message">Checkout couldn't load just now. Please try again.</span>
+    Need help? Email us at
     <a href="mailto:rankoutreachhub@gmail.com">rankoutreachhub@gmail.com</a>.
   </p>
 
@@ -335,12 +336,13 @@ function startPaddleCheckout(planKey) {
   errorEl.classList.remove("visible");
 
   var priceId = PADDLE_PRICE_IDS ? PADDLE_PRICE_IDS[planKey] : null;
-  if (!window.Paddle || typeof Paddle.Checkout === "undefined" || !window.JantarEnv.initPaddle().ok || !priceId) {
-    // Most likely an ad-blocker/privacy extension blocked paddle.js, the
-    // network request for it failed, the runtime config endpoint has not
-    // supplied a token or price ids for this environment yet, or the
-    // token/environment don't match this site -- fail visibly, never
-    // silently, and never pretend a checkout happened.
+  var paddle = window.JantarEnv.initPaddle();
+  // Fail visibly with the REAL cause, never silently and never pretending
+  // a checkout happened: missing/mismatched configuration is reported as
+  // such; only a genuinely missing paddle.js mentions ad-blockers.
+  var reason = !paddle.ok ? paddle.reason : (!priceId ? "missing_price_ids" : null);
+  if (reason) {
+    document.getElementById("checkout-error-message").textContent = window.JantarEnv.checkoutErrorMessage(reason);
     errorEl.classList.add("visible");
     return;
   }

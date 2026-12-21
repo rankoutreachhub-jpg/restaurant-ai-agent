@@ -722,6 +722,11 @@ class TokenValidityOut(BaseModel):
 class StartCheckoutRequest(BaseModel):
     continuation_token: TokenStr
     plan_code: PlanCode
+    # The Paddle environment the page will open the checkout in (Batch 1,
+    # S1). When it differs from this backend's, the request is refused
+    # BEFORE anything is recorded or a checkout token is issued. Optional
+    # only for backward compatibility with an already-loaded older page.
+    paddle_environment: Optional[Literal["production", "sandbox"]] = None
 
 
 class StartCheckoutOut(BaseModel):

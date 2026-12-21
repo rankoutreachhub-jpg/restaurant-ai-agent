@@ -207,7 +207,12 @@ def test_pricing_page_never_hardcodes_a_paddle_server_side_api_key():
 def test_pricing_page_has_a_graceful_fallback_if_paddle_fails_to_load():
     content = _read("pricing.html")
     assert 'id="checkout-error"' in content
-    assert "typeof Paddle.Checkout" in content
+    # Batch 1, S2: the "paddle.js did not load" check lives in
+    # js/jantar-env.js and is reported as its own reason; the page shows
+    # the matching message (see tests/test_hardening_batch1_browser.py).
+    assert 'id="checkout-error-message"' in content
+    assert "window.JantarEnv.checkoutErrorMessage(reason)" in content
+    assert 'typeof window.Paddle.Checkout === "undefined"' in _read("js/jantar-env.js")
     assert "rankoutreachhub@gmail.com" in content
 
 

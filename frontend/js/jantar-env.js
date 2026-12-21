@@ -112,27 +112,57 @@
   var env = resolve(window.location);
   var paddleResult = null;
 
-  function fail(reason) {
+  // Why checkout is unavailable (Batch 1, S2). Configuration problems are
+  // detected BEFORE the "Paddle.js did not load" case, so a visitor is
+  // only ever told about ad-blockers when the script really is missing.
+  var REASON_CATEGORY = {
+    unavailable_host: "missing_configuration",
+    missing_token: "missing_configuration",
+    missing_price_ids: "missing_configuration",
+    invalid_environment: "environment_mismatch",
+    environment_mismatch: "environment_mismatch",
+    backend_environment_mismatch: "environment_mismatch",
+    token_mismatch: "token_mismatch",
+    not_loaded: "not_loaded"
+  };
+  var CATEGORY_MESSAGE = {
+    not_loaded: "Secure checkout couldn't load. An ad-blocker or privacy extension may be blocking it — please allow it for this page and try again.",
+    missing_configuration: "Checkout isn't set up on this site yet. Please contact support.",
+    environment_mismatch: "Checkout is unavailable because this site's payment settings don't match the payment service. Please contact support.",
+    token_mismatch: "Checkout is unavailable because this site's payment key doesn't match its payment settings. Please contact support."
+  };
+
+  function checkoutErrorCategory(reason) {
+    return REASON_CATEGORY[reason] || "missing_configuration";
+  }
+
+  function checkoutErrorMessage(reason) {
+    return CATEGORY_MESSAGE[checkoutErrorCategory(reason)];
+  }
+
+  function fail(reason, detail) {
     paddleResult = { ok: false, reason: reason, environment: null };
-    if (window.console && console.warn) console.warn("Paddle checkout disabled: " + reason);
+    if (window.console && console.warn) console.warn("Paddle checkout disabled: " + reason + (detail ? " (" + detail + ")" : ""));
     return paddleResult;
   }
 
   function initPaddle() {
     if (paddleResult) return paddleResult;
-    if (env.paddleEnvironment === "unavailable") return fail("this site is not configured for checkout");
-    if (!window.Paddle) return fail("Paddle.js did not load");
+    if (env.paddleEnvironment === "unavailable") return fail("unavailable_host", "this site is not a Jantar environment");
     var token = typeof window.PADDLE_CLIENT_TOKEN === "string" ? window.PADDLE_CLIENT_TOKEN : "";
-    if (!token) return fail("no Paddle client token configured");
+    if (!token) return fail("missing_token", "no Paddle client token configured");
     var declared = window.PADDLE_ENVIRONMENT === undefined ? "production" : window.PADDLE_ENVIRONMENT;
     if (!Object.prototype.hasOwnProperty.call(TOKEN_PREFIX, declared)) {
-      return fail("invalid Paddle environment");
+      return fail("invalid_environment", "invalid Paddle environment");
     }
     if (env.paddleEnvironment && declared !== env.paddleEnvironment) {
-      return fail("Paddle environment " + declared + " is not allowed on " + env.name);
+      return fail("environment_mismatch", "Paddle environment " + declared + " is not allowed on " + env.name);
     }
     if (token.indexOf(TOKEN_PREFIX[declared]) !== 0) {
-      return fail("client token does not belong to the " + declared + " Paddle environment");
+      return fail("token_mismatch", "client token does not belong to the " + declared + " Paddle environment");
+    }
+    if (!window.Paddle || typeof window.Paddle.Checkout === "undefined") {
+      return fail("not_loaded", "Paddle.js did not load");
     }
     if (declared === "sandbox") window.Paddle.Environment.set("sandbox");
     window.Paddle.Initialize({ token: token });
@@ -155,6 +185,8 @@
     paddleEnvironment: env.paddleEnvironment,
     initPaddle: initPaddle,
     checkoutAllowed: checkoutAllowed,
+    checkoutErrorCategory: checkoutErrorCategory,
+    checkoutErrorMessage: checkoutErrorMessage,
     paddlePriceIds: function () {
       var ids = window.PADDLE_PRICE_IDS;
       return ids && typeof ids === "object" ? ids : null;
