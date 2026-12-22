@@ -47,6 +47,7 @@ from fastapi import HTTPException
 
 from . import conversations, knowledge, llm, models, whatsapp_client
 from .booking_tool import make_booking_tool_handler
+from .staff_booking_notifications import send_staff_booking_notification_task
 from .database import SessionLocal
 from .phone import InvalidPhoneNumberError, normalize_whatsapp_phone
 from .rate_limit import whatsapp_rate_limiter
@@ -104,6 +105,8 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
     each message in an already-signature-verified webhook payload.
     Never raises — every failure path logs and returns.
     """
+    # Bookings the shared booking tool confirms during this message (Task 9).
+    confirmed_booking_ids: list = []
     db = SessionLocal()
     try:
         restaurant = _resolve_restaurant(db, phone_number_id)
@@ -207,7 +210,9 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
                 user_message=text_body,
                 history=history,
                 restaurant_context=restaurant_context,
-                book_tool_handler=make_booking_tool_handler(db, restaurant, tool_call_flag),
+                book_tool_handler=make_booking_tool_handler(
+                    db, restaurant, tool_call_flag, confirmed_booking_ids
+                ),
             )
         except Exception:
             # A booking tool call may already have committed inside
@@ -239,3 +244,11 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
         logger.info("WhatsApp message processed successfully (restaurant_id=%s)", restaurant.id)
     finally:
         db.close()
+        # Receptionist Task 9: tell the restaurant's staff about every booking
+        # this message actually SAVED — even when the reply or the WhatsApp
+        # send failed afterwards, because the booking still stands (see the
+        # module docstring). Runs after the session is closed; the task opens
+        # its own session, de-duplicates per booking and never raises. No
+        # customer email is sent on WhatsApp (unchanged).
+        for booking_id in dict.fromkeys(confirmed_booking_ids):
+            send_staff_booking_notification_task(booking_id, "whatsapp")

@@ -457,9 +457,12 @@ def test_booking_disabled_widget_books_nothing_and_notifies_nobody(
 
 # Channels this task deliberately does not cover
 
-def test_whatsapp_bookings_are_unchanged_and_send_no_email(client, monkeypatch, db, second_restaurant,
-                                                            whatsapp_number, outbox):
-    _staff(second_restaurant, "owner")
+def test_whatsapp_bookings_notify_staff_but_still_send_no_customer_email(client, monkeypatch, db, second_restaurant,
+                                                                          whatsapp_number, outbox):
+    """Task 9 added WhatsApp staff notifications (see
+    tests/test_whatsapp_staff_notifications.py); the customer still gets
+    no email on WhatsApp, exactly as before."""
+    owner = _staff(second_restaurant, "owner")
     # Its own WhatsApp number id: the fixture's default id is used by other tests for restaurant 1.
     phone_number_id = whatsapp_number(second_restaurant, phone_number_id="1000000000088001",
                                       display_phone_number="+15550008801")
@@ -471,7 +474,8 @@ def test_whatsapp_bookings_are_unchanged_and_send_no_email(client, monkeypatch, 
 
     assert _booking(db, second_restaurant, "WhatsApp Guest") is not None
     assert len(sent) == 1                                   # the WhatsApp reply, as before
-    assert outbox == []                                     # no customer or staff email (unchanged)
+    assert outbox.customer() == []                          # no customer email (unchanged)
+    assert [e["to"] for e in outbox.staff()] == [owner]     # staff notified (Task 9)
 
 
 def test_admin_created_bookings_still_confirm_the_customer_only(client, admin_headers, second_restaurant, db, outbox):

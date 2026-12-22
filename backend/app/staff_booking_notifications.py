@@ -22,7 +22,18 @@ Duplicates: one notification per booking, ever.
   - every email carries a per-booking, per-recipient Idempotency-Key, so
     two attempts that race past that check are delivered once;
   - the routers schedule each booking id at most once per request.
-No retry loop: a failed send is logged and left; the booking is unaffected.
+Retry (Receptionist Task 9): bounded and in-process, per recipient —
+  - only failures the email client marks retry-safe: EmailTransientError
+    (connect failure, provider rate limit) and EmailUncertainError (timeout
+    or 5xx after sending — retrying with the SAME Idempotency-Key is safe,
+    because the provider returns the original result instead of sending
+    twice; the same reasoning as the activation outbox);
+  - never EmailPermanentError / EmailNotConfiguredError / anything else;
+  - at most MAX_SEND_ATTEMPTS attempts, waiting RETRY_BACKOFF_SECONDS
+    between them, and no retry starts once RETRY_BUDGET_SECONDS have
+    passed for this notification (every recipient still gets a first try).
+A notification that still fails is logged and left — the booking is
+never affected, and it is not recorded as notified.
 
 Content: restaurant, booking reference, customer name, date, time, party
 size, the customer's phone and email (so staff can contact them), and the
@@ -33,6 +44,7 @@ the dashboard instead. Logs carry ids and counts only.
 import hashlib
 import json
 import logging
+import time
 from typing import List
 
 from . import config, email_client, models
@@ -44,7 +56,16 @@ from .staff_handoff import verified_staff_recipients
 logger = logging.getLogger(__name__)
 
 NOTIFIED_ACTION = "booking.staff_notified"
-CHANNEL_LABELS = {"web": "website chat", "widget": "website widget"}
+CHANNEL_LABELS = {"web": "website chat", "widget": "website widget", "whatsapp": "WhatsApp"}
+
+MAX_SEND_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = (2.0, 5.0)        # wait before attempt 2, attempt 3
+RETRY_BUDGET_SECONDS = 60.0
+RETRYABLE_ERRORS = (email_client.EmailTransientError, email_client.EmailUncertainError)
+
+# Indirection so tests can run the retry schedule without real waiting.
+_sleep = time.sleep
+_monotonic = time.monotonic
 
 
 def booking_staff_recipients(db, restaurant_id: int) -> List[str]:
@@ -111,6 +132,34 @@ def build_email(restaurant_name: str, booking: models.Booking, channel: str) -> 
     return subject, "\n".join(lines)
 
 
+def _send_with_retry(*, to_email, subject, text, log_label, idempotency_key, started_at) -> bool:
+    """One recipient. True once the provider accepted it; False after a
+    non-retryable failure or when attempts/budget run out. Never raises."""
+    for attempt in range(1, MAX_SEND_ATTEMPTS + 1):
+        try:
+            email_client.send_email(to_email=to_email, subject=subject, text=text,
+                                    log_label=log_label, idempotency_key=idempotency_key)
+            return True
+        except RETRYABLE_ERRORS as error:
+            code = getattr(error, "code", "error")
+            if attempt == MAX_SEND_ATTEMPTS:
+                logger.warning("Staff booking notification gave up after %s attempts (%s code=%s)",
+                               attempt, log_label, code)
+                return False
+            wait = RETRY_BACKOFF_SECONDS[min(attempt - 1, len(RETRY_BACKOFF_SECONDS) - 1)]
+            if _monotonic() - started_at + wait > RETRY_BUDGET_SECONDS:
+                logger.warning("Staff booking notification retry budget used up (%s code=%s)", log_label, code)
+                return False
+            logger.info("Staff booking notification attempt %s failed, retrying (%s code=%s)",
+                        attempt, log_label, code)
+            _sleep(wait)
+        except Exception as error:
+            logger.warning("Staff booking notification failed, not retried (%s code=%s)",
+                           log_label, getattr(error, "code", type(error).__name__))
+            return False
+    return False
+
+
 def send_staff_booking_notification_task(booking_id: int, channel: str) -> None:
     """Never raises. Skips (with an id-only log line) when the booking is
     gone or not confirmed, staff were already notified, email isn't
@@ -136,16 +185,15 @@ def send_staff_booking_notification_task(booking_id: int, channel: str) -> None:
         subject, text = build_email(restaurant.name if restaurant else "your restaurant", booking, channel)
 
         delivered = 0
+        started_at = _monotonic()
         for recipient in recipients:
-            try:
-                email_client.send_email(
-                    to_email=recipient, subject=subject, text=text,
-                    log_label=f"staff_booking booking_id={booking.id}",
-                    idempotency_key=notification_idempotency_key(booking, recipient),
-                )
+            if _send_with_retry(
+                to_email=recipient, subject=subject, text=text,
+                log_label=f"staff_booking booking_id={booking.id}",
+                idempotency_key=notification_idempotency_key(booking, recipient),
+                started_at=started_at,
+            ):
                 delivered += 1
-            except Exception:
-                logger.warning("Staff booking notification to one recipient failed (booking_id=%s)", booking.id)
 
         if delivered:
             record_audit_event(db, NOTIFIED_ACTION, actor_type=ACTOR_SYSTEM,
