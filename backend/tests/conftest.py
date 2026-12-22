@@ -218,6 +218,44 @@ def _reset_rate_limits():
     yield
 
 
+# Receptionist Task 8: hard guarantee that no test can reach the real email
+# provider. Several flows now send more than one email (customer
+# confirmation + staff notification); a test that configures email and fakes
+# only one of them must never let the other go out for real. Any request to
+# Resend that a test has not faked itself (tests that do, patch
+# email_client.httpx.post AFTER this fixture, so theirs wins) fails like an
+# unreachable network — which email_client already turns into an
+# EmailSendError — and is counted in the terminal summary. Every other httpx
+# request (e.g. to a local test server) passes straight through.
+BLOCKED_REAL_EMAIL_ATTEMPTS = []
+
+
+@pytest.fixture(autouse=True)
+def _no_real_email_provider_calls(monkeypatch):
+    import httpx
+    from app import email_client
+
+    real_post = httpx.post
+
+    def guarded_post(url, *args, **kwargs):
+        if str(url).startswith(email_client.RESEND_API_URL):
+            BLOCKED_REAL_EMAIL_ATTEMPTS.append(os.environ.get("PYTEST_CURRENT_TEST", "?").split(" ")[0])
+            raise httpx.ConnectError("Real email provider calls are blocked in tests")
+        return real_post(url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx, "post", guarded_post)
+    yield
+
+
+def pytest_terminal_summary(terminalreporter):
+    terminalreporter.write_line(
+        f"Real email provider calls blocked during tests: {len(BLOCKED_REAL_EMAIL_ATTEMPTS)} "
+        "(none were sent)"
+    )
+    for test_id in sorted(set(BLOCKED_REAL_EMAIL_ATTEMPTS)):
+        terminalreporter.write_line(f"  blocked in: {test_id}")
+
+
 @pytest.fixture()
 def whatsapp_number(client, admin_headers):
     """

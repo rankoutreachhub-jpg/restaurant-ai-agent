@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 
 from .. import config, conversations, models, schemas, knowledge, llm
 from ..booking_notifications import send_confirmation_email_task
+from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
 from ..booking_tool import make_booking_tool_handler
 from ..database import get_db
@@ -178,6 +179,9 @@ def chat(
         # response or the booking itself. See app/booking_notifications.py.
         for booking_id in confirmed_booking_ids:
             background_tasks.add_task(send_confirmation_email_task, booking_id)
+            # Receptionist Task 8: staff notification, a separate task after
+            # the customer's own confirmation; both never raise.
+            background_tasks.add_task(send_staff_booking_notification_task, booking_id, "web")
         schedule_notifications(background_tasks, db, handoff_notify_ids)
 
         return schemas.ChatResponse(reply=reply)

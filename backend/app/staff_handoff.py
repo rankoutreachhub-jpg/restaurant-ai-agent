@@ -84,11 +84,11 @@ def _clean_summary(value) -> str:
     return text[:SUMMARY_MAX_LENGTH]
 
 
-def _staff_roles() -> List[str]:
-    return [r for r in RESTAURANT_ROLES if role_has_permission(r, CONVERSATIONS_VIEW)]
+def _staff_roles(permission: str = CONVERSATIONS_VIEW) -> List[str]:
+    return [r for r in RESTAURANT_ROLES if role_has_permission(r, permission)]
 
 
-def verified_staff_recipients(db: Session, restaurant_id: int) -> List[str]:
+def verified_staff_recipients(db: Session, restaurant_id: int, permission: str = CONVERSATIONS_VIEW) -> List[str]:
     """Email addresses that may receive this restaurant's handoff alerts.
 
     Only an existing, active, password-activated restaurant user holding a
@@ -97,14 +97,16 @@ def verified_staff_recipients(db: Session, restaurant_id: int) -> List[str]:
     link (signup) and cannot be changed through any API. Platform staff,
     API-key identities, deactivated or never-activated accounts, and the
     restaurant's public contact email are never used — no address is
-    invented or guessed.
+    invented or guessed. `permission` selects which roles qualify
+    (default: conversation access, for handoffs; booking notifications in
+    app/staff_booking_notifications.py pass bookings.manage).
     """
     rows = (
         db.query(models.AdminUser.email)
         .join(models.AdminRestaurantAccess, models.AdminRestaurantAccess.admin_user_id == models.AdminUser.id)
         .filter(
             models.AdminRestaurantAccess.restaurant_id == restaurant_id,
-            models.AdminRestaurantAccess.role.in_(_staff_roles()),
+            models.AdminRestaurantAccess.role.in_(_staff_roles(permission)),
             models.AdminUser.is_active.is_(True),
             models.AdminUser.email.isnot(None),
             models.AdminUser.password_hash.isnot(None),

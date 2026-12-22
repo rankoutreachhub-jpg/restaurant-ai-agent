@@ -103,6 +103,13 @@ def test_admin_created_booking_sends_confirmation_email(client, monkeypatch, db,
 def test_web_chat_booking_sends_confirmation_email(client, monkeypatch, db):
     _configure_email(monkeypatch)
     calls = _stub_send_ok(monkeypatch)
+    # This test is about the CUSTOMER confirmation. The separate staff
+    # notification (Receptionist Task 8, tests/test_staff_booking_notifications.py)
+    # is set aside here so it can never reach the email provider.
+    from app.routers import chat as chat_router
+    staff_notifications = []
+    monkeypatch.setattr(chat_router, "send_staff_booking_notification_task",
+                        lambda booking_id, channel: staff_notifications.append((booking_id, channel)))
 
     d = _fresh_date()
     args = {
@@ -138,6 +145,7 @@ def test_web_chat_booking_sends_confirmation_email(client, monkeypatch, db):
     assert response.status_code == 200
     assert len(calls) == 1
     assert calls[0]["to_email"] == "chat-customer@example.com"
+    assert len(staff_notifications) == 1 and staff_notifications[0][1] == "web"
 
     booking = (
         db.query(models.Booking)
