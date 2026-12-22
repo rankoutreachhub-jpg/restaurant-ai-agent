@@ -23,10 +23,11 @@ a later phase's concern, not this one's.
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from .. import conversations, knowledge, llm, models, schemas
+from ..booking_notifications import send_confirmation_email_task
 from ..booking_tool import make_booking_tool_handler
 from ..database import get_db
 from ..rate_limit import widget_chat_rate_limiter, widget_config_rate_limiter
@@ -97,6 +98,7 @@ def widget_chat(
     request: schemas.WidgetChatRequest,
     http_request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     try:
@@ -122,8 +124,11 @@ def widget_chat(
         restaurant_context = knowledge.build_restaurant_context(db, restaurant.id)
 
         tool_call_flag: list = []
+        # Filled only by bookings the tool actually CONFIRMED (a rejected
+        # attempt adds nothing) — Receptionist Task 3.
+        confirmed_booking_ids: list = []
         book_tool_handler = (
-            make_booking_tool_handler(db, restaurant, tool_call_flag)
+            make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
             if config.booking_enabled
             else None
         )
@@ -147,6 +152,16 @@ def widget_chat(
             triggered_tool_call=bool(tool_call_flag),
         )
         response.headers["X-Conversation-Token"] = conversation.public_token
+
+        # Receptionist Task 3: the same confirmation email /chat sends,
+        # scheduled the same way — only here, on the success path, after
+        # the booking committed AND the turn persisted — so an email
+        # failure can never affect this response or the booking. Each id
+        # is scheduled at most once per request; send_confirmation_email_task
+        # is itself idempotent per booking (confirmation_sent_at + a stable
+        # Resend Idempotency-Key).
+        for booking_id in dict.fromkeys(confirmed_booking_ids):
+            background_tasks.add_task(send_confirmation_email_task, booking_id)
 
         return schemas.ChatResponse(reply=reply)
 

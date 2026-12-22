@@ -15,6 +15,7 @@ its own BackgroundTasks callback, for the same reason: a background task
 can end up running independently of the request's session lifecycle.
 """
 
+import hashlib
 import logging
 from datetime import datetime
 
@@ -22,6 +23,19 @@ from . import email_client, models
 from .database import SessionLocal
 
 logger = logging.getLogger(__name__)
+
+
+def confirmation_idempotency_key(booking: models.Booking) -> str:
+    """Resend Idempotency-Key for one booking's confirmation (Receptionist
+    Task 3). Identical for every attempt at the SAME booking row, so
+    overlapping attempts (two tasks racing past the confirmation_sent_at
+    check, a retried request) deliver one email. Derived from the row's
+    id, restaurant and creation time — not the id alone, which a reset or
+    a different database can reuse for a different booking within Resend's
+    idempotency window. Hashed: no customer data in the header."""
+    created = booking.created_at.isoformat() if booking.created_at else ""
+    digest = hashlib.sha256(f"{booking.id}|{booking.restaurant_id}|{created}".encode()).hexdigest()
+    return f"booking-confirmation-{digest[:48]}"
 
 
 def send_confirmation_email_task(booking_id: int) -> None:
@@ -70,6 +84,8 @@ def send_confirmation_email_task(booking_id: int) -> None:
                 booking_time=booking.booking_time.isoformat(timespec="minutes"),
                 party_size=booking.party_size,
                 booking_id=booking.id,
+                customer_name=booking.customer_name,
+                idempotency_key=confirmation_idempotency_key(booking),
             )
         except email_client.EmailSendError:
             # Already logged (operational facts only) inside email_client.

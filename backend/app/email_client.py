@@ -177,6 +177,8 @@ def send_booking_confirmation_email(
     booking_time: str,
     party_size: int,
     booking_id: int,
+    customer_name: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> None:
     """
     Sends a plain-text booking confirmation email. Raises EmailSendError
@@ -186,8 +188,11 @@ def send_booking_confirmation_email(
     affect the booking itself).
     """
     subject = f"Booking confirmed at {restaurant_name}"
+    # Name in the body only (never the subject/headers), single line: it is
+    # customer-supplied text, sent back to that same customer.
+    greeting_name = " ".join((customer_name or "").split())
     text = (
-        f"Hi,\n\n"
+        f"Hi{' ' + greeting_name if greeting_name else ''},\n\n"
         f"Your table booking at {restaurant_name} is confirmed:\n\n"
         f"  Date: {booking_date}\n"
         f"  Time: {booking_time}\n"
@@ -197,7 +202,10 @@ def send_booking_confirmation_email(
         f"the restaurant directly.\n\n"
         f"See you soon!\n"
     )
-    send_email(to_email=to_email, subject=subject, text=text, log_label=f"booking_id={booking_id}")
+    send_email(
+        to_email=to_email, subject=subject, text=text, log_label=f"booking_id={booking_id}",
+        idempotency_key=idempotency_key,
+    )
 
 
 def send_signup_verification_email(*, to_email: str, verify_url: str, pending_signup_id: int) -> None:
