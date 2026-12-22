@@ -155,14 +155,25 @@ def clock(monkeypatch):
     return FIXED_NOW
 
 
+def test_tolerance_is_paddles_documented_five_seconds():
+    assert paddle_webhooks.PADDLE_SIGNATURE_TOLERANCE_SECONDS == 5
+
+
+# Literal values on purpose: these fail if the tolerance is ever loosened.
 @pytest.mark.parametrize("offset, accepted", [
     (0, True),
-    (-paddle_webhooks.PADDLE_SIGNATURE_MAX_AGE_SECONDS, True),          # oldest allowed
-    (-paddle_webhooks.PADDLE_SIGNATURE_MAX_AGE_SECONDS - 1, False),     # expired
-    (-86_400, False),                                                    # a day old
-    (paddle_webhooks.PADDLE_SIGNATURE_MAX_FUTURE_SKEW_SECONDS, True),   # allowed clock skew
-    (paddle_webhooks.PADDLE_SIGNATURE_MAX_FUTURE_SKEW_SECONDS + 1, False),
-    (3_600, False),                                                      # far future
+    (-1, True),
+    (-4, True),
+    (-5, True),        # exactly 5 s old: the oldest accepted
+    (-6, False),       # 6 s old: rejected
+    (-300, False),     # the previous (too lenient) 300 s window
+    (-86_400, False),  # a day old
+    (1, True),
+    (4, True),
+    (5, True),         # exactly 5 s in the future: the furthest accepted
+    (6, False),        # 6 s in the future: rejected
+    (60, False),       # the previous (too lenient) 60 s skew
+    (3_600, False),    # far future
 ])
 def test_signature_timestamp_window(client, clock, offset, accepted):
     raw = _body()
@@ -201,7 +212,7 @@ def test_replay_after_the_window_is_rejected(client, monkeypatch, clock):
     raw = _body(event_id)
     header = f"ts={clock};h1={_h1(clock, raw)}"
     assert _post(client, raw, header).status_code == 200
-    later = clock + paddle_webhooks.PADDLE_SIGNATURE_MAX_AGE_SECONDS + 1
+    later = clock + 6  # one second past the 5 s tolerance
     monkeypatch.setattr(paddle_webhooks, "time", types.SimpleNamespace(time=lambda: later))
     assert _post(client, raw, header).status_code == 401
 
@@ -214,4 +225,38 @@ def test_old_event_with_a_fresh_signature_is_accepted(client, clock):
     payload["occurred_at"] = "2020-01-01T00:00:00.000000Z"
     raw = json.dumps(payload).encode()
     assert _post(client, raw, f"ts={clock};h1={_h1(clock, raw)}").status_code == 200
+    assert _event_count(event_id) == 1
+
+
+@pytest.mark.parametrize("now_fraction, offset, accepted", [
+    (0.5, -5, False),   # 5.5 s old
+    (0.5, -4, True),    # 4.5 s old
+    (0.5, 5, True),     # 4.5 s in the future
+    (0.5, 6, False),    # 5.5 s in the future
+    (0.999, -5, False), # 5.999 s old: the boundary is exactly 5 s, not "5 whole seconds"
+])
+def test_sub_second_clock_positions(client, monkeypatch, now_fraction, offset, accepted):
+    import types
+    now = FIXED_NOW + now_fraction
+    monkeypatch.setattr(paddle_webhooks, "time", types.SimpleNamespace(time=lambda: now))
+    raw = _body()
+    ts = FIXED_NOW + offset
+    assert _post(client, raw, f"ts={ts};h1={_h1(ts, raw)}").status_code == (200 if accepted else 401)
+
+
+def test_a_late_redelivery_signed_at_send_time_is_accepted(client, monkeypatch, clock):
+    """Delivery delay is not signature staleness: an event first attempted
+    an hour ago and re-delivered now carries a fresh ts and is accepted,
+    while the hour-old signed request itself would be rejected."""
+    import types
+    event_id = f"evt_{uuid.uuid4().hex}"
+    raw = _body(event_id)
+    original_ts = clock
+    later = clock + 3_600
+    monkeypatch.setattr(paddle_webhooks, "time", types.SimpleNamespace(time=lambda: later))
+    assert _post(client, raw, f"ts={original_ts};h1={_h1(original_ts, raw)}").status_code == 401
+    assert _event_count(event_id) == 0
+    assert _post(client, raw, f"ts={later};h1={_h1(later, raw)}").status_code == 200
+    assert _event_count(event_id) == 1
+    assert _post(client, raw, f"ts={later};h1={_h1(later, raw)}").status_code == 200   # duplicate
     assert _event_count(event_id) == 1

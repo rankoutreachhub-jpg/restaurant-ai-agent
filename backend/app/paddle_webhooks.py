@@ -154,14 +154,18 @@ def verify_paddle_signature(raw_body: bytes, signature_header: str) -> bool:
     if not matched:
         return False
     # Hardening Batch 2, B2-3: the signature itself must be fresh. Paddle
-    # signs every delivery attempt at send time (its SDKs allow only 5 s),
-    # so a late or retried EVENT still arrives with a fresh signature; only
-    # a captured-and-replayed request carries an old one. This checks the
-    # signature timestamp, never the event's occurred_at, and event_id
-    # de-duplication still makes any replay inside the window a no-op.
-    age = time.time() - int(ts)
-    if age > PADDLE_SIGNATURE_MAX_AGE_SECONDS or -age > PADDLE_SIGNATURE_MAX_FUTURE_SKEW_SECONDS:
-        logger.warning("Paddle webhook signature timestamp outside the allowed window (age=%.0fs)", age)
+    # signs every delivery attempt at send time, so a late or retried EVENT
+    # still arrives with a fresh signature; only a captured-and-replayed
+    # request carries an old one. This checks the signature timestamp
+    # (ts), never the event's occurred_at, and event_id de-duplication
+    # still makes any replay inside the window a no-op. One symmetric
+    # boundary: accepted only when |now - ts| <= the tolerance.
+    skew = time.time() - int(ts)
+    if abs(skew) > PADDLE_SIGNATURE_TOLERANCE_SECONDS:
+        logger.warning(
+            "Paddle webhook signature timestamp outside the %ss tolerance (now - ts = %.1fs)",
+            PADDLE_SIGNATURE_TOLERANCE_SECONDS, skew,
+        )
         return False
     return True
 
@@ -170,10 +174,12 @@ def verify_paddle_signature(raw_body: bytes, signature_header: str) -> bool:
 # (401), never an exception (500). Only plain ASCII "key=value" parts are
 # accepted, exactly one ts, and h1 values that are 64 hex characters.
 _MAX_SIGNATURE_HEADER_LENGTH = 1024
-# Signature freshness window (B2-3): more lenient than Paddle's SDK default
-# of 5 s to tolerate ordinary clock drift, still bounding replays.
-PADDLE_SIGNATURE_MAX_AGE_SECONDS = 300
-PADDLE_SIGNATURE_MAX_FUTURE_SKEW_SECONDS = 60
+# Signature timestamp tolerance (B2-3): Paddle's documented default — its
+# SDKs reject a signature more than 5 s from the current time, in either
+# direction (https://developer.paddle.com/webhooks/about/signature-verification/).
+# The server clock must therefore be NTP-synchronised (verify this on the
+# hosting platform; a drifting clock makes every webhook fail with 401).
+PADDLE_SIGNATURE_TOLERANCE_SECONDS = 5
 _MAX_H1_VALUES = 4
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _TS_RE = re.compile(r"^[0-9]{1,12}$")
