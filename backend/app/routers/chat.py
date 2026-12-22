@@ -45,6 +45,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from .. import booking_policy, config, conversations, models, schemas, knowledge, llm
+from ..booking_management import make_manage_tool_handler, send_booking_change_notifications
 from ..booking_notifications import send_confirmation_email_task
 from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
@@ -135,6 +136,8 @@ def chat(
         tool_call_flag: list = []
         confirmed_booking_ids: list = []
         handoff_notify_ids: list = []
+        change_event_ids: list = []
+        booking_on = _booking_enabled(db, restaurant)
         reply = llm.generate_reply(
             user_message=request.message,
             history=history,
@@ -143,7 +146,14 @@ def chat(
             # switched off: the model cannot create one even if it tries.
             book_tool_handler=(
                 make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
-                if _booking_enabled(db, restaurant)
+                if booking_on
+                else None
+            ),
+            # Receptionist Task 11: change/cancel an existing booking, under
+            # the same online-booking switch.
+            manage_tool_handler=(
+                make_manage_tool_handler(db, restaurant, conversation, "web", tool_call_flag, change_event_ids)
+                if booking_on
                 else None
             ),
             # Receptionist Task 4: staff handoff. The handoff state rides on
@@ -180,6 +190,8 @@ def chat(
             # the customer's own confirmation; both never raise.
             background_tasks.add_task(send_staff_booking_notification_task, booking_id, "web")
         schedule_notifications(background_tasks, db, handoff_notify_ids)
+        for change_event_id in dict.fromkeys(change_event_ids):
+            background_tasks.add_task(send_booking_change_notifications, change_event_id)
 
         return schemas.ChatResponse(reply=reply)
 

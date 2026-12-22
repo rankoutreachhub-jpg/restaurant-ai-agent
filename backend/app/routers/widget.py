@@ -27,6 +27,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from sqlalchemy.orm import Session
 
 from .. import booking_policy, conversations, knowledge, llm, models, schemas
+from ..booking_management import make_manage_tool_handler, send_booking_change_notifications
 from ..booking_notifications import send_confirmation_email_task
 from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..booking_tool import make_booking_tool_handler
@@ -130,12 +131,20 @@ def widget_chat(
         # attempt adds nothing) — Receptionist Task 3.
         confirmed_booking_ids: list = []
         handoff_notify_ids: list = []
+        change_event_ids: list = []
+        # The restaurant's online-booking policy, shared with /chat and
+        # WhatsApp (app/booking_policy.py) — the same setting as
+        # config.booking_enabled, read in one place.
+        booking_on = booking_policy.online_booking_enabled(db, restaurant.id)
         book_tool_handler = (
             make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
-            # The restaurant's online-booking policy, shared with /chat and
-            # WhatsApp (app/booking_policy.py) — the same setting as
-            # config.booking_enabled, read in one place.
-            if booking_policy.online_booking_enabled(db, restaurant.id)
+            if booking_on
+            else None
+        )
+        # Receptionist Task 11: change/cancel an existing booking, same switch.
+        manage_tool_handler = (
+            make_manage_tool_handler(db, restaurant, conversation, "widget", tool_call_flag, change_event_ids)
+            if booking_on
             else None
         )
 
@@ -144,6 +153,7 @@ def widget_chat(
             history=history,
             restaurant_context=restaurant_context,
             book_tool_handler=book_tool_handler,
+            manage_tool_handler=manage_tool_handler,
             # Receptionist Task 4: staff handoff — committed with the turn
             # by persist_turn() below, like routers/chat.py.
             handoff_tool_handler=make_handoff_tool_handler(
@@ -177,6 +187,8 @@ def widget_chat(
             # the customer's own confirmation; both never raise.
             background_tasks.add_task(send_staff_booking_notification_task, booking_id, "widget")
         schedule_notifications(background_tasks, db, handoff_notify_ids)
+        for change_event_id in dict.fromkeys(change_event_ids):
+            background_tasks.add_task(send_booking_change_notifications, change_event_id)
 
         return schemas.ChatResponse(reply=reply)
 

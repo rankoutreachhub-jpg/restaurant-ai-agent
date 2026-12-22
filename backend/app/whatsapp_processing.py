@@ -47,6 +47,7 @@ from fastapi import HTTPException
 
 from . import booking_policy, conversations, knowledge, llm, models, whatsapp_client
 from .booking_tool import make_booking_tool_handler
+from .booking_management import make_manage_tool_handler, send_booking_change_notifications
 from .staff_booking_notifications import send_staff_booking_notification_task
 from .database import SessionLocal
 from .phone import InvalidPhoneNumberError, normalize_whatsapp_phone
@@ -107,6 +108,8 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
     """
     # Bookings the shared booking tool confirms during this message (Task 9).
     confirmed_booking_ids: list = []
+    # Committed customer changes/cancellations (Task 11), notified in finally.
+    change_event_ids: list = []
     db = SessionLocal()
     try:
         restaurant = _resolve_restaurant(db, phone_number_id)
@@ -205,6 +208,7 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
         restaurant_context = knowledge.build_restaurant_context(db, restaurant.id)
 
         tool_call_flag: list = []
+        booking_on = booking_policy.online_booking_enabled(db, restaurant.id)
         try:
             reply = llm.generate_reply(
                 user_message=text_body,
@@ -215,7 +219,14 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
                 # no booking tool, and the AI says plainly it can't book here.
                 book_tool_handler=(
                     make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
-                    if booking_policy.online_booking_enabled(db, restaurant.id)
+                    if booking_on
+                    else None
+                ),
+                # Receptionist Task 11: change/cancel an existing booking.
+                manage_tool_handler=(
+                    make_manage_tool_handler(db, restaurant, conversation, "whatsapp", tool_call_flag,
+                                             change_event_ids)
+                    if booking_on
                     else None
                 ),
             )
@@ -257,3 +268,7 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
         # customer email is sent on WhatsApp (unchanged).
         for booking_id in dict.fromkeys(confirmed_booking_ids):
             send_staff_booking_notification_task(booking_id, "whatsapp")
+        # Task 11: a committed change/cancellation is notified even if the reply
+        # failed afterwards (it still stands); de-duplicated, never raises.
+        for change_event_id in dict.fromkeys(change_event_ids):
+            send_booking_change_notifications(change_event_id)

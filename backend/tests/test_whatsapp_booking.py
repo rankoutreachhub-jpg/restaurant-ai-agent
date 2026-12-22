@@ -263,6 +263,12 @@ def test_whatsapp_booking_never_triggers_a_confirmation_email(client, monkeypatc
     monkeypatch.setattr(config, "EMAIL_FROM", "bookings@example.test")
     email_calls = []
     monkeypatch.setattr(email_client, "send_booking_confirmation_email", lambda **k: email_calls.append(k))
+    # This test is about the CUSTOMER confirmation (never sent on WhatsApp).
+    # The separate staff notification added in Receptionist Task 9 is set
+    # aside here so it can never reach the email provider (covered in
+    # tests/test_whatsapp_staff_notifications.py).
+    from app import whatsapp_processing
+    monkeypatch.setattr(whatsapp_processing, "send_staff_booking_notification_task", lambda *a, **k: None)
 
     phone_number_id = whatsapp_number(1)
     d = _fresh_date()

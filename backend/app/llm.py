@@ -27,6 +27,7 @@ from google import genai
 from google.genai import types
 
 from . import config
+from .booking_management import CANCEL_TOOL, CHANGE_TOOL, LOOKUP_TOOL
 from .staff_handoff import HANDOFF_REASONS, HANDOFF_TOOL_NAME
 
 client = genai.Client(api_key=config.GEMINI_API_KEY)
@@ -130,6 +131,67 @@ _HANDOFF_TOOL = types.Tool(
     ]
 )
 
+# Receptionist Task 11: customer self-service for EXISTING bookings, offered
+# only where online booking is on (alongside create_booking). Ownership and
+# the two-step confirmation are enforced by app/booking_management.py.
+def _identity_properties():
+    return {
+        "booking_reference": types.Schema(type=types.Type.STRING,
+                                          description="The booking reference the customer gives, e.g. #123."),
+        "email": types.Schema(type=types.Type.STRING,
+                              description="The email address the booking was made with, as the customer gives it."),
+        "phone": types.Schema(type=types.Type.STRING,
+                              description="The phone number the booking was made with, as the customer gives it."),
+    }
+
+
+_IDENTITY = ["booking_reference", "email", "phone"]
+_CONFIRMATION = types.Schema(
+    type=types.Type.STRING,
+    description="Only on the second call, after the customer clearly said yes: the confirmation_code "
+                "returned by the first call. Omit it on the first call.",
+)
+_MANAGE_TOOL = types.Tool(function_declarations=[
+    types.FunctionDeclaration(
+        name=LOOKUP_TOOL,
+        description="Looks up one of the customer's existing bookings so you can tell them its details.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties=_identity_properties(), required=_IDENTITY),
+    ),
+    types.FunctionDeclaration(
+        name=CHANGE_TOOL,
+        description="Changes the date, time and/or party size of an existing booking. First call without "
+                    "confirmation_code (checks availability, returns a code); call again with the code only "
+                    "after the customer confirms.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={
+            **_identity_properties(),
+            "new_date": types.Schema(type=types.Type.STRING, description="New date YYYY-MM-DD, if changing."),
+            "new_time": types.Schema(type=types.Type.STRING, description="New time HH:MM (24-hour), if changing."),
+            "new_party_size": types.Schema(type=types.Type.INTEGER, description="New number of people, if changing."),
+            "confirmation_code": _CONFIRMATION,
+        }, required=_IDENTITY),
+    ),
+    types.FunctionDeclaration(
+        name=CANCEL_TOOL,
+        description="Cancels an existing booking. First call without confirmation_code; call again with the "
+                    "code only after the customer confirms.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={
+            **_identity_properties(), "confirmation_code": _CONFIRMATION,
+        }, required=_IDENTITY),
+    ),
+])
+
+_MANAGE_RULE = """   Existing bookings: you can look up, change (date, time or party size) or cancel a
+   customer's booking with lookup_booking, change_booking and cancel_booking. Ask for the
+   booking reference (the number after # in their confirmation) and the email address AND
+   phone number used for the booking — never guess them. If a tool says the details don't
+   match, say you couldn't find a booking with those details; never say which detail was
+   wrong and never reveal anything about any other booking. To change or cancel: call the
+   tool WITHOUT confirmation_code first; read the exact change back and ask the customer to
+   reply "yes". Only after they clearly confirm in their next message, call it again with
+   that confirmation_code. Never say a booking was changed or cancelled unless the result
+   status is "changed", "cancelled" or "already_done"; if it is rejected, explain the reason.
+"""
+
 # Rules 2 and 5 — WITHOUT a handoff tool: exactly the original wording.
 _LEGACY_UNKNOWN_INFO_RULE = """2. If a customer asks something that is not covered in RESTAURANT DATA, say clearly and
    politely that you don't have that information, and that you'll flag it to the team.
@@ -206,7 +268,7 @@ STRICT RULES — YOU MUST FOLLOW THESE AT ALL TIMES:
 {unknown_info_rule}3. Do NOT make up or estimate anything: no prices, no availability, no times, no promises.
    The one exception is the AVAILABILITY SUMMARY in RESTAURANT DATA — that's real data,
    so you can discuss it, but it does not replace the actual booking check below.
-{booking_rule}{escalation_rule}6. Keep answers concise and genuinely helpful — don't pad responses unnecessarily.
+{booking_rule}{manage_rule}{escalation_rule}6. Keep answers concise and genuinely helpful — don't pad responses unnecessarily.
 7. Never claim to be human. If asked, be honest that you're an assistant for the restaurant.
 
 RESTAURANT DATA:
@@ -220,6 +282,7 @@ def generate_reply(
     restaurant_context: str,
     book_tool_handler: Optional[Callable[[dict], dict]] = None,
     handoff_tool_handler: Optional[Callable[[dict], dict]] = None,
+    manage_tool_handler: Optional[Callable[[str, dict], dict]] = None,
 ) -> str:
     """
     Sends the conversation to Gemini along with the restaurant's real
@@ -239,6 +302,7 @@ def generate_reply(
     else:
         rules = {"unknown_info_rule": _LEGACY_UNKNOWN_INFO_RULE, "escalation_rule": _LEGACY_ESCALATION_RULE}
     rules["booking_rule"] = _BOOKING_ENABLED_RULE if book_tool_handler else _BOOKING_DISABLED_RULE
+    rules["manage_rule"] = _MANAGE_RULE if manage_tool_handler else ""
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(restaurant_context=restaurant_context, **rules)
 
     # Gemini's "contents" list uses role "model" for prior assistant turns
@@ -257,6 +321,10 @@ def generate_reply(
     if handoff_tool_handler:
         handlers[HANDOFF_TOOL_NAME] = handoff_tool_handler
         tools.append(_HANDOFF_TOOL)
+    if manage_tool_handler:
+        for name in (LOOKUP_TOOL, CHANGE_TOOL, CANCEL_TOOL):
+            handlers[name] = lambda args, _name=name: manage_tool_handler(_name, args)
+        tools.append(_MANAGE_TOOL)
 
     generate_config = types.GenerateContentConfig(
         system_instruction=system_prompt,
