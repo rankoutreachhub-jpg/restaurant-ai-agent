@@ -487,6 +487,7 @@ class WidgetConfigUpdate(BaseModel):
     logo_url: Optional[str] = Field(default=None, max_length=WIDGET_LOGO_URL_MAX_LENGTH)
     accent_color: Optional[str] = None
     booking_enabled: Optional[bool] = None
+    ordering_enabled: Optional[bool] = None   # Receptionist Task 12
     is_active: Optional[bool] = None
 
     @field_validator("welcome_message", "primary_language", "logo_url")
@@ -575,6 +576,7 @@ class WidgetConfigOut(BaseModel):
     logo_url: Optional[str] = None
     accent_color: Optional[str] = None
     booking_enabled: bool
+    ordering_enabled: bool = False   # Receptionist Task 12
     is_active: bool
     created_at: datetime
     allowed_origins: List[WidgetAllowedOriginOut] = []
@@ -871,3 +873,48 @@ class PaddleEventReconcileOut(BaseModel):
 class SignupConfigOut(BaseModel):
     # Public Turnstile site key when CAPTCHA is enabled, else null.
     turnstile_site_key: Optional[str] = None
+
+
+# --- Kitchen orders (Receptionist Task 12; see app/orders.py) ---
+
+class OrderItemOut(BaseModel):
+    name: str
+    quantity: int
+    unit_price: float
+    instructions: Optional[str] = None
+    model_config = {"from_attributes": True}
+
+
+class OrderStatusEventOut(BaseModel):
+    from_status: Optional[str] = None
+    to_status: str
+    actor_type: str
+    created_at: datetime
+    customer_notified_at: Optional[datetime] = None
+    model_config = {"from_attributes": True}
+
+
+class OrderOut(BaseModel):
+    id: int
+    restaurant_id: int
+    channel: str
+    status: str
+    customer_name: str
+    phone: str
+    email: Optional[str] = None
+    notes: Optional[str] = None
+    estimated_total: float
+    created_at: datetime
+    updated_at: datetime
+    items: List[OrderItemOut]
+    events: List[OrderStatusEventOut]
+    allowed_next: List[str] = []
+    model_config = {"from_attributes": True}
+
+
+OrderStatus = Literal["new", "accepted", "preparing", "ready", "completed", "cancelled"]
+
+
+class OrderStatusChange(BaseModel):
+    to_status: OrderStatus
+    expected_status: OrderStatus

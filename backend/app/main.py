@@ -25,7 +25,7 @@ from .database import SessionLocal, get_db
 from .logging_config import configure_logging
 from .monitoring import init_sentry
 from .auth_cors import auth_cors_middleware
-from .routers import auth_login, chat, admin, bookings, platform_admin, conversations, whatsapp, widget, paddle, signup
+from .routers import auth_login, chat, admin, bookings, platform_admin, conversations, whatsapp, widget, paddle, signup, orders
 from .security_headers import security_headers_middleware
 from .seed_data import seed_if_empty
 from .widget_cors import widget_cors_middleware
@@ -145,6 +145,7 @@ app.include_router(widget.router)
 app.include_router(paddle.router)
 app.include_router(auth_login.router)
 app.include_router(signup.router)
+app.include_router(orders.router)  # Receptionist Task 12: kitchen order board
 
 
 # Serves the embeddable widget.js (Stage 4 Phase E) — deliberately

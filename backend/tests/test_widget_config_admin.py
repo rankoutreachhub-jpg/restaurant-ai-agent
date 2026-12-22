@@ -14,6 +14,7 @@ WIDGET_CONFIG_PUBLIC_FIELDS = {
     "id", "restaurant_id", "widget_key", "welcome_message",
     "primary_language", "logo_url", "accent_color",
     "booking_enabled", "is_active", "created_at", "allowed_origins",
+    "ordering_enabled",   # Receptionist Task 12 (admin-only; not in the public widget config)
 }
 
 

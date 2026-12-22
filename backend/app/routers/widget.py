@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from .. import booking_policy, conversations, knowledge, llm, models, schemas
 from ..booking_management import make_manage_tool_handler, send_booking_change_notifications
 from ..booking_notifications import send_confirmation_email_task
+from .. import orders as order_service
 from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..booking_tool import make_booking_tool_handler
 from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
@@ -132,6 +133,7 @@ def widget_chat(
         confirmed_booking_ids: list = []
         handoff_notify_ids: list = []
         change_event_ids: list = []
+        created_order_ids: list = []
         # The restaurant's online-booking policy, shared with /chat and
         # WhatsApp (app/booking_policy.py) — the same setting as
         # config.booking_enabled, read in one place.
@@ -154,6 +156,13 @@ def widget_chat(
             restaurant_context=restaurant_context,
             book_tool_handler=book_tool_handler,
             manage_tool_handler=manage_tool_handler,
+            # Receptionist Task 12: collection orders, opt-in per restaurant.
+            order_tool_handler=(
+                order_service.make_order_tool_handler(db, restaurant, conversation, "widget", tool_call_flag,
+                                                      created_order_ids)
+                if order_service.ordering_enabled(db, restaurant.id)
+                else None
+            ),
             # Receptionist Task 4: staff handoff — committed with the turn
             # by persist_turn() below, like routers/chat.py.
             handoff_tool_handler=make_handoff_tool_handler(
@@ -189,6 +198,10 @@ def widget_chat(
         schedule_notifications(background_tasks, db, handoff_notify_ids)
         for change_event_id in dict.fromkeys(change_event_ids):
             background_tasks.add_task(send_booking_change_notifications, change_event_id)
+        for order_id in dict.fromkeys(created_order_ids):
+            event_id = order_service.received_event_id(db, order_id)
+            if event_id:
+                background_tasks.add_task(order_service.notify_customer_task, event_id)
 
         return schemas.ChatResponse(reply=reply)
 

@@ -285,6 +285,33 @@
   .handoff-actions button.primary { background: #7a2e2e; border-color: #7a2e2e; color: #fff; }
   .handoff-actions button:disabled { opacity: 0.6; cursor: default; }
   .section-title { font-size: 14px; margin: 4px 0 10px; }
+
+  /* --- Kitchen order board (Receptionist Task 12) --- */
+  .order-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .order-column { background: #f7f5f2; border-radius: 8px; padding: 10px; min-width: 0; }
+  .order-column h3 { font-size: 13px; margin: 0 0 8px; display: flex; justify-content: space-between; }
+  .order-card {
+    background: #fff; border: 1px solid #eee; border-left: 5px solid #999; border-radius: 8px;
+    padding: 10px; margin-bottom: 10px; font-size: 13px; overflow-wrap: anywhere;
+  }
+  .order-card.status-new { border-left-color: #b00020; }
+  .order-card.status-accepted, .order-card.status-preparing { border-left-color: #c58a00; }
+  .order-card.status-ready { border-left-color: #1e7a34; }
+  .order-card.status-completed, .order-card.status-cancelled { border-left-color: #bbb; opacity: 0.85; }
+  .order-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .order-items { margin: 8px 0; padding-left: 18px; }
+  .order-items li { margin-bottom: 3px; }
+  .order-items .instr { display: block; color: #8a6300; font-size: 12px; }
+  .order-meta { color: #666; font-size: 12px; display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  .order-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .order-actions button {
+    min-height: 40px; padding: 8px 12px; font-size: 13px; border-radius: 6px;
+    border: 1px solid #ddd; background: #fff; cursor: pointer; flex: 1 1 auto;
+  }
+  .order-actions button.primary { background: #7a2e2e; border-color: #7a2e2e; color: #fff; }
+  .order-actions button:disabled { opacity: 0.6; cursor: default; }
+  .status-pill.order-new { background: #fde2e2; color: #b00020; }
+  @media (max-width: 900px) { .order-board { grid-template-columns: 1fr; } }
   @media (max-width: 600px) {
     .msg { max-width: 92%; }
     .handoff-actions button { flex: 1 1 auto; }
@@ -378,6 +405,7 @@
     <button data-tab="hours">Opening Hours</button>
     <button data-tab="faqs">FAQs</button>
     <button data-tab="bookings">Bookings</button>
+    <button data-tab="orders">Orders<span class="count" id="orders-count" hidden></span></button>
     <button data-tab="conversations">Conversations<span class="count" id="handoff-count" hidden></span></button>
     <button data-tab="widget">Widget</button>
     <button data-tab="subscription">Subscription</button>
@@ -392,6 +420,7 @@
     <div class="panel" id="panel-hours"></div>
     <div class="panel" id="panel-faqs"></div>
     <div class="panel" id="panel-bookings"></div>
+    <div class="panel" id="panel-orders"></div>
     <div class="panel" id="panel-conversations"></div>
     <div class="panel" id="panel-widget"></div>
     <div class="panel" id="panel-subscription"></div>
@@ -531,6 +560,8 @@ function signOut(message) {
   restaurants = [];
   currentRestaurantId = null;
   updateHandoffCount(0);
+  stopOrdersRefresh();
+  updateOrdersCount(0);
   localStorage.removeItem("adminApiKey");
   document.getElementById("app-view").style.display = "none";
   document.getElementById("login-view").style.display = "flex";
@@ -593,8 +624,12 @@ async function enterApp() {
   select.innerHTML = restaurants.map(r => `<option value="${r.id}">${escapeHtml(r.name)} (#${r.id})</option>`).join("");
   currentRestaurantId = restaurants.length ? restaurants[0].id : null;
   select.value = currentRestaurantId;
-  select.onchange = () => { currentRestaurantId = Number(select.value); loadActiveTab(); refreshHandoffCount(currentRestaurantId); };
+  select.onchange = () => {
+    currentRestaurantId = Number(select.value); loadActiveTab();
+    refreshHandoffCount(currentRestaurantId); refreshOrdersCount(currentRestaurantId);
+  };
   refreshHandoffCount(currentRestaurantId);
+  refreshOrdersCount(currentRestaurantId);
 
   // Returning here from a Paddle checkout started by startAdminPaddleCheckout
   // (see that function's successUrl) -- land on the Subscription tab with
@@ -634,6 +669,7 @@ const TAB_LOADERS = {
   hours: loadHoursTab,
   faqs: loadFaqsTab,
   bookings: loadBookingsTab,
+  orders: loadOrdersTab,
   conversations: loadConversationsTab,
   widget: loadWidgetTab,
   subscription: loadSubscriptionTab,
@@ -1241,6 +1277,199 @@ async function resolveHandoff(restaurantId, conversationId, button) {
 }
 
 // ---------------------------------------------------------------
+// Orders — kitchen order board (Receptionist Task 12)
+// ---------------------------------------------------------------
+// GET/POST /admin/restaurant/{id}/orders[/{order}/status] through the same
+// api() helper (session cookie + CSRF, or API key; a 401 signs out). Every
+// order value — names, items, instructions, notes are customer-supplied —
+// is rendered only via escapeHtml(); ids are coerced with Number(); buttons
+// are wired with addEventListener on data-* attributes. Status buttons are
+// shown only to roles holding orders.manage (owner, manager, front desk,
+// kitchen staff, waiter); the server stays the authority (403/409 shown).
+// The board reloads every 20 s while the Orders tab is open.
+
+const ORDER_MANAGER_ROLES = ["owner", "manager", "front_desk", "kitchen_staff", "waiter"];
+const ORDER_STATUS_LABELS = {
+  new: "New", accepted: "Accepted", preparing: "Preparing", ready: "Ready",
+  completed: "Completed", cancelled: "Cancelled",
+};
+const ORDER_ACTION_LABELS = {
+  accepted: "Accept", preparing: "Start preparing", ready: "Mark ready",
+  completed: "Complete", cancelled: "Cancel order",
+};
+const ORDER_COLUMNS = [
+  { key: "new", title: "New", statuses: ["new"] },
+  { key: "kitchen", title: "In the kitchen", statuses: ["accepted", "preparing"] },
+  { key: "ready", title: "Ready", statuses: ["ready"] },
+  { key: "done", title: "Done (last 12 h)", statuses: ["completed", "cancelled"] },
+];
+const ORDER_CHANNEL_LABELS = { web: "Website chat", widget: "Website widget", whatsapp: "WhatsApp" };
+const ORDERS_REFRESH_MS = 20000;
+let ordersRefreshTimer = null;
+
+function canManageOrders(restaurantId) {
+  if (!identity) return false;
+  if (identity.is_superadmin) return true;
+  if (identity.platform_role) return false;   // platform support is read-only
+  const grant = (identity.restaurant_access || []).find(a => Number(a.restaurant_id) === Number(restaurantId));
+  return Boolean(grant && ORDER_MANAGER_ROLES.includes(grant.role));
+}
+
+function updateOrdersCount(count) {
+  const badge = document.getElementById("orders-count");
+  if (!badge) return;
+  const n = Number(count) || 0;
+  badge.hidden = n === 0;
+  badge.textContent = n ? String(n) : "";
+  badge.setAttribute("aria-label", n ? `${n} new order${n === 1 ? "" : "s"}` : "");
+}
+
+async function refreshOrdersCount(restaurantId) {
+  updateOrdersCount(0);
+  if (!restaurantId) return;
+  try {
+    const response = await api(`/admin/restaurant/${restaurantId}/orders?status=new`);
+    if (restaurantId !== currentRestaurantId || !response.ok) return;
+    updateOrdersCount((await response.json()).length);
+  } catch (err) { /* signed out / offline: no badge */ }
+}
+
+function stopOrdersRefresh() {
+  if (ordersRefreshTimer) { clearInterval(ordersRefreshTimer); ordersRefreshTimer = null; }
+}
+
+function formatOrderTime(value) {
+  if (!value) return "";
+  const text = String(value);
+  const date = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(text) ? text : text + "Z");
+  return isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function renderOrder(order, canManage) {
+  const id = Number(order.id);
+  const status = String(order.status);
+  const items = (order.items || []).map(i => `
+    <li>${Number(i.quantity)} × ${escapeHtml(i.name)}${i.instructions ? `<span class="instr">${escapeHtml(i.instructions)}</span>` : ""}</li>`).join("");
+  const actions = canManage ? (order.allowed_next || []).map(next => `
+    <button type="button" class="${next === "cancelled" ? "" : "primary"}" data-order-id="${id}"
+      data-from="${escapeHtml(status)}" data-to="${escapeHtml(next)}">${escapeHtml(ORDER_ACTION_LABELS[next] || next)}</button>`).join("") : "";
+  return `
+    <article class="order-card status-${escapeHtml(status)}" data-order-id="${id}">
+      <div class="order-head">
+        <strong>Order #${id} · ${escapeHtml(formatOrderTime(order.created_at))}</strong>
+        <span class="status-pill ${status === "new" ? "order-new" : status === "ready" ? "on" : status === "cancelled" || status === "completed" ? "off" : "warn"} order-status">${escapeHtml(ORDER_STATUS_LABELS[status] || status)}</span>
+      </div>
+      <div class="order-customer">${escapeHtml(order.customer_name)} · ${escapeHtml(order.phone)}</div>
+      <ul class="order-items">${items}</ul>
+      ${order.notes ? `<div class="order-notes"><em>Note:</em> ${escapeHtml(order.notes)}</div>` : ""}
+      <div class="order-meta">
+        <span>${escapeHtml(ORDER_CHANNEL_LABELS[order.channel] || order.channel)}</span>
+        <span>Est. £${Number(order.estimated_total).toFixed(2)}</span>
+        <span>Not paid online</span>
+      </div>
+      ${actions ? `<div class="order-actions">${actions}</div>` : ""}
+    </article>`;
+}
+
+function showOrdersNotice(kind, message) {
+  const notice = document.getElementById("orders-notice");
+  if (!notice) return;
+  notice.innerHTML = message
+    ? `<div class="${kind === "error" ? "error-banner" : "notice-banner"}">${escapeHtml(message)}</div>` : "";
+}
+
+async function loadOrdersTab() {
+  const panel = document.getElementById("panel-orders");
+  stopOrdersRefresh();
+  if (!currentRestaurantId) { panel.innerHTML = "<p class='muted'>No restaurant selected.</p>"; return; }
+  panel.innerHTML = `
+    <div id="orders-notice" role="status" aria-live="polite"></div>
+    <div id="orders-body" aria-busy="true"><p class="muted">Loading orders…</p></div>`;
+  await renderOrderBoard(currentRestaurantId);
+  ordersRefreshTimer = setInterval(() => {
+    const active = document.querySelector("#tabs button.active");
+    if (!active || active.dataset.tab !== "orders" || !currentRestaurantId) { stopOrdersRefresh(); return; }
+    renderOrderBoard(currentRestaurantId);
+  }, ORDERS_REFRESH_MS);
+}
+
+async function renderOrderBoard(restaurantId) {
+  const body = document.getElementById("orders-body");
+  if (!body) return;
+  const stillCurrent = () => restaurantId === currentRestaurantId && document.getElementById("orders-body") === body;
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/orders?status=new,accepted,preparing,ready,completed,cancelled&finished_since_hours=12`);
+  } catch (err) {
+    if (err.message === "unauthorized" || !stillCurrent()) return;
+    body.removeAttribute("aria-busy");
+    body.innerHTML = `<div class="error-banner">Could not load orders. Please check your connection — the board will try again.</div>`;
+    return;
+  }
+  if (!stillCurrent()) return;
+  body.removeAttribute("aria-busy");
+  if (response.status === 403) {
+    body.innerHTML = `<p class="muted" id="orders-no-access">Your role at this restaurant can't view orders.</p>`;
+    stopOrdersRefresh();
+    return;
+  }
+  if (!response.ok) {
+    body.innerHTML = `<div class="error-banner">${escapeHtml(await describeError(response, "Could not load orders."))}</div>`;
+    return;
+  }
+  const orders = await response.json();
+  if (!stillCurrent()) return;
+  updateOrdersCount(orders.filter(o => o.status === "new").length);
+  const canManage = canManageOrders(restaurantId);
+  const columns = ORDER_COLUMNS.map(col => {
+    const inColumn = orders.filter(o => col.statuses.includes(o.status));
+    if (col.key === "done") inColumn.reverse();   // most recent first
+    return `
+      <section class="order-column" data-column="${col.key}" aria-label="${escapeHtml(col.title)} orders">
+        <h3><span>${escapeHtml(col.title)}</span><span class="muted">${inColumn.length}</span></h3>
+        ${inColumn.length ? inColumn.map(o => renderOrder(o, canManage)).join("") : "<p class='muted order-empty'>None</p>"}
+      </section>`;
+  }).join("");
+  body.innerHTML = (orders.length ? "" : `<p class="muted" id="orders-empty">No orders yet. New orders from the AI receptionist appear here automatically.</p>`)
+    + `<div class="order-board">${columns}</div>`
+    + (canManage ? "" : `<p class="muted" id="orders-readonly">You can see orders, but your role can't change their status.</p>`);
+  body.querySelectorAll("button[data-order-id]").forEach(button => {
+    button.addEventListener("click", () => changeOrderStatus(
+      restaurantId, Number(button.dataset.orderId), button.dataset.from, button.dataset.to, button));
+  });
+}
+
+async function changeOrderStatus(restaurantId, orderId, fromStatus, toStatus, button) {
+  if (toStatus === "cancelled" && !window.confirm(`Cancel order #${orderId}? The customer will be told.`)) return;
+  showOrdersNotice("", "");
+  button.disabled = true;
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/orders/${orderId}/status`, {
+      method: "POST", body: JSON.stringify({ to_status: toStatus, expected_status: fromStatus }),
+    });
+  } catch (err) {
+    if (err.message === "unauthorized") return;
+    button.disabled = false;
+    showOrdersNotice("error", "Could not reach the server. Nothing was changed — please try again.");
+    return;
+  }
+  if (restaurantId !== currentRestaurantId) return;
+  if (response.status === 403) {
+    button.disabled = false;
+    showOrdersNotice("error", "Your role at this restaurant can't change order status.");
+    return;
+  }
+  if (!response.ok) {
+    showOrdersNotice("error", await describeError(response, "Could not update this order."));
+    await renderOrderBoard(restaurantId);   // show the order's real current status
+    return;
+  }
+  showOrdersNotice("success", `Order #${orderId}: ${ORDER_STATUS_LABELS[toStatus] || toStatus}.`);
+  await renderOrderBoard(restaurantId);
+}
+
+// ---------------------------------------------------------------
 // Widget (Stage 4 Phase F)
 // ---------------------------------------------------------------
 // Every call below goes through the shared api() helper, so
@@ -1328,6 +1557,8 @@ function renderWidgetPanel(panel, config) {
           <label><input type="checkbox" name="is_active" ${config.is_active ? "checked" : ""}> Active</label>
           <label><input type="checkbox" name="booking_enabled" ${config.booking_enabled ? "checked" : ""}> Online booking (website widget, website chat and WhatsApp)</label>
           <p class="muted" id="online-booking-help" style="flex-basis:100%;margin:0;">When off, the AI receptionist can't take bookings on any of these channels and gives customers your phone number or email instead. Existing bookings and bookings you add here are not affected.</p>
+          <label><input type="checkbox" name="ordering_enabled" ${config.ordering_enabled ? "checked" : ""}> Online ordering for collection (website widget, website chat and WhatsApp)</label>
+          <p class="muted" id="online-ordering-help" style="flex-basis:100%;margin:0;">When on, the AI receptionist takes collection orders from your menu and sends them to the Orders tab. Nothing is paid online — customers pay you when they collect.</p>
         </div>
         <button type="submit">Save changes</button>
         <span class="save-feedback" id="widget-save-feedback"></span>
@@ -1381,6 +1612,7 @@ function renderWidgetPanel(panel, config) {
       accent_color: form.accent_color.value || null,
       is_active: form.is_active.checked,
       booking_enabled: form.booking_enabled.checked,
+      ordering_enabled: form.ordering_enabled.checked,
     };
     const saveResponse = await api(`/admin/restaurant/${currentRestaurantId}/widget-config`, {
       method: "POST", body: JSON.stringify(data),

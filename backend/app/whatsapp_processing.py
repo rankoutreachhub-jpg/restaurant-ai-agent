@@ -47,6 +47,7 @@ from fastapi import HTTPException
 
 from . import booking_policy, conversations, knowledge, llm, models, whatsapp_client
 from .booking_tool import make_booking_tool_handler
+from . import orders as order_service
 from .booking_management import make_manage_tool_handler, send_booking_change_notifications
 from .staff_booking_notifications import send_staff_booking_notification_task
 from .database import SessionLocal
@@ -110,6 +111,7 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
     confirmed_booking_ids: list = []
     # Committed customer changes/cancellations (Task 11), notified in finally.
     change_event_ids: list = []
+    created_order_ids: list = []      # Task 12: confirmed in the AI's own reply
     db = SessionLocal()
     try:
         restaurant = _resolve_restaurant(db, phone_number_id)
@@ -227,6 +229,14 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
                     make_manage_tool_handler(db, restaurant, conversation, "whatsapp", tool_call_flag,
                                              change_event_ids)
                     if booking_on
+                    else None
+                ),
+                # Receptionist Task 12: collection orders, opt-in per restaurant.
+                # Later status updates reach the customer on WhatsApp.
+                order_tool_handler=(
+                    order_service.make_order_tool_handler(db, restaurant, conversation, "whatsapp",
+                                                          tool_call_flag, created_order_ids)
+                    if order_service.ordering_enabled(db, restaurant.id)
                     else None
                 ),
             )

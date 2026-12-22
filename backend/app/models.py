@@ -375,6 +375,9 @@ class WidgetConfig(Base):
     logo_url = Column(String, nullable=True)
     accent_color = Column(String, nullable=True)
     booking_enabled = Column(Boolean, nullable=False, default=True)
+    # Receptionist Task 12: customers may place collection orders through the
+    # AI channels. Opt-in (off by default) — see app/orders.py.
+    ordering_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -800,3 +803,69 @@ class TrustedDevice(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_used_at = Column(DateTime, nullable=True)
     expires_at = Column(DateTime, nullable=False)
+
+
+# --- Receptionist Task 12: kitchen order management (see app/orders.py) ---
+
+class Order(Base):
+    """A customer's collection order, placed through an AI channel. Prices
+    are copied from the menu at order time as an ESTIMATE; nothing is paid
+    online (no payment processing exists for orders). `dedupe_key` makes a
+    repeated request in the same conversation return the existing order."""
+    __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("restaurant_id", "dedupe_key", name="uq_orders_restaurant_dedupe_key"),
+        Index("ix_orders_restaurant_status_created", "restaurant_id", "status", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id"), nullable=True)
+    channel = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False, default="new")
+    customer_name = Column(String(200), nullable=False)
+    phone = Column(String(40), nullable=False)
+    email = Column(String(320), nullable=True)
+    notes = Column(String(300), nullable=True)
+    estimated_total = Column(Float, nullable=False, default=0)
+    dedupe_key = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan",
+                         order_by="OrderItem.id")
+    events = relationship("OrderStatusEvent", back_populates="order", cascade="all, delete-orphan",
+                          order_by="OrderStatusEvent.id")
+
+
+class OrderItem(Base):
+    """One line of an order: a snapshot of the menu item's name and price
+    at order time, so later menu edits never rewrite history."""
+    __tablename__ = "order_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, index=True)
+    menu_item_id = Column(Integer, ForeignKey("menu_items.id", ondelete="SET NULL"), nullable=True)
+    name = Column(String(200), nullable=False)
+    unit_price = Column(Float, nullable=False)
+    quantity = Column(Integer, nullable=False)
+    instructions = Column(String(200), nullable=True)
+
+    order = relationship("Order", back_populates="items")
+
+
+class OrderStatusEvent(Base):
+    """Append-only status history: who moved the order to which status,
+    when; and whether the customer was told (for the statuses that notify)."""
+    __tablename__ = "order_status_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, index=True)
+    from_status = Column(String(20), nullable=True)
+    to_status = Column(String(20), nullable=False)
+    actor_type = Column(String(30), nullable=False)
+    actor_admin_user_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    customer_notified_at = Column(DateTime, nullable=True)
+
+    order = relationship("Order", back_populates="events")

@@ -28,6 +28,7 @@ from google.genai import types
 
 from . import config
 from .booking_management import CANCEL_TOOL, CHANGE_TOOL, LOOKUP_TOOL
+from .orders import ORDER_STATUS_TOOL, PLACE_ORDER_TOOL
 from .staff_handoff import HANDOFF_REASONS, HANDOFF_TOOL_NAME
 
 client = genai.Client(api_key=config.GEMINI_API_KEY)
@@ -192,6 +193,52 @@ _MANAGE_RULE = """   Existing bookings: you can look up, change (date, time or p
    status is "changed", "cancelled" or "already_done"; if it is rejected, explain the reason.
 """
 
+# Receptionist Task 12: collection food orders, offered only where the
+# restaurant has switched online ordering on. Validation, duplicates and
+# statuses are enforced by app/orders.py; staff move orders on.
+_ORDER_TOOL = types.Tool(function_declarations=[
+    types.FunctionDeclaration(
+        name=PLACE_ORDER_TOOL,
+        description="Places a collection food order. Only call it after reading the whole order back to the "
+                    "customer and getting their clear yes. Items must be exactly as named on the MENU.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={
+            "customer_name": types.Schema(type=types.Type.STRING, description="The customer's name."),
+            "phone": types.Schema(type=types.Type.STRING, description="The customer's phone number."),
+            "email": types.Schema(type=types.Type.STRING,
+                                  description="Optional email for order updates. Omit if not given."),
+            "items": types.Schema(type=types.Type.ARRAY, items=types.Schema(
+                type=types.Type.OBJECT, properties={
+                    "item": types.Schema(type=types.Type.STRING, description="The menu item's exact name."),
+                    "category": types.Schema(type=types.Type.STRING,
+                                             description="The menu category, only if two items share a name."),
+                    "quantity": types.Schema(type=types.Type.INTEGER, description="How many."),
+                    "instructions": types.Schema(type=types.Type.STRING,
+                                                 description="Special instructions for this item, if any."),
+                }, required=["item", "quantity"])),
+            "notes": types.Schema(type=types.Type.STRING, description="Any note for the whole order, if any."),
+        }, required=["customer_name", "phone", "items"]),
+    ),
+    types.FunctionDeclaration(
+        name=ORDER_STATUS_TOOL,
+        description="Looks up the current status of the customer's food order.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={
+            "order_reference": types.Schema(type=types.Type.STRING, description="The order reference, e.g. #42."),
+            "phone": types.Schema(type=types.Type.STRING, description="The phone number on the order."),
+        }, required=["order_reference", "phone"]),
+    ),
+])
+
+_ORDER_RULE = """   Food orders (collection only — no delivery): you can take an order with place_order.
+   Only items on the MENU, with quantities and any special instructions; ask for the
+   customer's name and phone number (email is optional, for updates). Before calling
+   place_order, read the whole order back and ask them to confirm; call it only after a
+   clear yes, and only once. Prices come from the menu and nothing is paid online — the
+   customer pays the restaurant when collecting; never say an order is paid. After it is
+   placed, give the order reference and say it has been received and the kitchen will
+   confirm it. Never say an order is accepted, being prepared or ready unless
+   check_order_status says so, and never promise a time.
+"""
+
 # Rules 2 and 5 — WITHOUT a handoff tool: exactly the original wording.
 _LEGACY_UNKNOWN_INFO_RULE = """2. If a customer asks something that is not covered in RESTAURANT DATA, say clearly and
    politely that you don't have that information, and that you'll flag it to the team.
@@ -268,7 +315,7 @@ STRICT RULES — YOU MUST FOLLOW THESE AT ALL TIMES:
 {unknown_info_rule}3. Do NOT make up or estimate anything: no prices, no availability, no times, no promises.
    The one exception is the AVAILABILITY SUMMARY in RESTAURANT DATA — that's real data,
    so you can discuss it, but it does not replace the actual booking check below.
-{booking_rule}{manage_rule}{escalation_rule}6. Keep answers concise and genuinely helpful — don't pad responses unnecessarily.
+{booking_rule}{manage_rule}{order_rule}{escalation_rule}6. Keep answers concise and genuinely helpful — don't pad responses unnecessarily.
 7. Never claim to be human. If asked, be honest that you're an assistant for the restaurant.
 
 RESTAURANT DATA:
@@ -283,6 +330,7 @@ def generate_reply(
     book_tool_handler: Optional[Callable[[dict], dict]] = None,
     handoff_tool_handler: Optional[Callable[[dict], dict]] = None,
     manage_tool_handler: Optional[Callable[[str, dict], dict]] = None,
+    order_tool_handler: Optional[Callable[[str, dict], dict]] = None,
 ) -> str:
     """
     Sends the conversation to Gemini along with the restaurant's real
@@ -303,6 +351,7 @@ def generate_reply(
         rules = {"unknown_info_rule": _LEGACY_UNKNOWN_INFO_RULE, "escalation_rule": _LEGACY_ESCALATION_RULE}
     rules["booking_rule"] = _BOOKING_ENABLED_RULE if book_tool_handler else _BOOKING_DISABLED_RULE
     rules["manage_rule"] = _MANAGE_RULE if manage_tool_handler else ""
+    rules["order_rule"] = _ORDER_RULE if order_tool_handler else ""
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(restaurant_context=restaurant_context, **rules)
 
     # Gemini's "contents" list uses role "model" for prior assistant turns
@@ -325,6 +374,10 @@ def generate_reply(
         for name in (LOOKUP_TOOL, CHANGE_TOOL, CANCEL_TOOL):
             handlers[name] = lambda args, _name=name: manage_tool_handler(_name, args)
         tools.append(_MANAGE_TOOL)
+    if order_tool_handler:
+        for name in (PLACE_ORDER_TOOL, ORDER_STATUS_TOOL):
+            handlers[name] = lambda args, _name=name: order_tool_handler(_name, args)
+        tools.append(_ORDER_TOOL)
 
     generate_config = types.GenerateContentConfig(
         system_instruction=system_prompt,
