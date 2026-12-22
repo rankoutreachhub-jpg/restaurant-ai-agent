@@ -264,6 +264,32 @@
   .msg.assistant { background: #f0f0f0; }
   .msg .meta { display: block; font-size: 10px; opacity: 0.7; margin-top: 4px; }
 
+  /* --- Needs attention: AI receptionist staff handoffs (Receptionist Task 5) --- */
+  nav button .count {
+    display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 6px;
+    border-radius: 9px; background: #b00020; color: #fff;
+    font-size: 11px; line-height: 18px; text-align: center; font-weight: 600;
+  }
+  nav button .count[hidden] { display: none; }
+  #needs-attention { border-left: 4px solid #b00020; }
+  .handoff-list { display: grid; gap: 12px; }
+  .handoff { border: 1px solid #eee; border-radius: 8px; padding: 12px; }
+  .handoff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+  .handoff-summary { margin: 6px 0 10px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .handoff-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12px; color: #666; }
+  .handoff-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .handoff-actions button {
+    min-height: 36px; padding: 8px 14px; font-size: 13px; border-radius: 6px;
+    border: 1px solid #ddd; background: #fff; cursor: pointer;
+  }
+  .handoff-actions button.primary { background: #7a2e2e; border-color: #7a2e2e; color: #fff; }
+  .handoff-actions button:disabled { opacity: 0.6; cursor: default; }
+  .section-title { font-size: 14px; margin: 4px 0 10px; }
+  @media (max-width: 600px) {
+    .msg { max-width: 92%; }
+    .handoff-actions button { flex: 1 1 auto; }
+  }
+
   /* --- Widget tab (Stage 4 Phase F) --- */
   .status-pill { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; margin-right: 8px; }
   .status-pill.on { background: #e3f5e6; color: #1e7a34; }
@@ -352,7 +378,7 @@
     <button data-tab="hours">Opening Hours</button>
     <button data-tab="faqs">FAQs</button>
     <button data-tab="bookings">Bookings</button>
-    <button data-tab="conversations">Conversations</button>
+    <button data-tab="conversations">Conversations<span class="count" id="handoff-count" hidden></span></button>
     <button data-tab="widget">Widget</button>
     <button data-tab="subscription">Subscription</button>
     <button data-tab="platform" id="platform-tab-btn" hidden>Platform Admin</button>
@@ -504,6 +530,7 @@ function signOut(message) {
   identity = null;
   restaurants = [];
   currentRestaurantId = null;
+  updateHandoffCount(0);
   localStorage.removeItem("adminApiKey");
   document.getElementById("app-view").style.display = "none";
   document.getElementById("login-view").style.display = "flex";
@@ -566,7 +593,8 @@ async function enterApp() {
   select.innerHTML = restaurants.map(r => `<option value="${r.id}">${escapeHtml(r.name)} (#${r.id})</option>`).join("");
   currentRestaurantId = restaurants.length ? restaurants[0].id : null;
   select.value = currentRestaurantId;
-  select.onchange = () => { currentRestaurantId = Number(select.value); loadActiveTab(); };
+  select.onchange = () => { currentRestaurantId = Number(select.value); loadActiveTab(); refreshHandoffCount(currentRestaurantId); };
+  refreshHandoffCount(currentRestaurantId);
 
   // Returning here from a Paddle checkout started by startAdminPaddleCheckout
   // (see that function's successUrl) -- land on the Subscription tab with
@@ -943,47 +971,273 @@ async function deleteBooking(id) {
 async function loadConversationsTab() {
   const panel = document.getElementById("panel-conversations");
   if (!currentRestaurantId) { panel.innerHTML = "<p class='muted'>No restaurant selected.</p>"; return; }
+  const restaurantId = currentRestaurantId;
 
-  const response = await api(`/admin/restaurant/${currentRestaurantId}/conversations`);
-  if (!response.ok) { showGlobalError(await describeError(response, "Could not load conversations.")); return; }
+  panel.innerHTML = `
+    <section class="card" id="needs-attention" aria-labelledby="needs-attention-title">
+      <h2 id="needs-attention-title">Needs attention</h2>
+      <div id="needs-attention-notice" role="status" aria-live="polite"></div>
+      <div id="needs-attention-body"><p class="muted">Loading…</p></div>
+    </section>
+    <h2 class="section-title">All conversations</h2>
+    <div id="conversation-list"><p class="muted">Loading…</p></div>
+    <div id="conversation-thread"></div>`;
+  loadNeedsAttention(restaurantId);
+
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/conversations`);
+  } catch (err) {
+    if (restaurantId === currentRestaurantId && err.message !== "unauthorized") {
+      showGlobalError("Could not load conversations. Please check your connection and try again.");
+    }
+    return;
+  }
+  const list = document.getElementById("conversation-list");
+  if (restaurantId !== currentRestaurantId || !list) return;   // restaurant switched meanwhile
+  if (!response.ok) {
+    list.innerHTML = "";
+    showGlobalError(await describeError(response, "Could not load conversations."));
+    return;
+  }
   const conversations = await response.json();
 
   const rows = conversations.map(c => `
     <tr>
-      <td>${c.id}</td>
-      <td>${escapeHtml(c.channel)}</td>
+      <td>${Number(c.id)}</td>
+      <td>${escapeHtml(c.channel)}${c.needs_attention ? ' <span class="status-pill critical">Needs attention</span>' : ""}</td>
       <td>${new Date(c.created_at).toLocaleString()}</td>
       <td>${new Date(c.updated_at).toLocaleString()}</td>
-      <td><button onclick="viewConversation(${c.id})">View</button></td>
+      <td><button onclick="viewConversation(${Number(c.id)})">View</button></td>
     </tr>`).join("");
 
-  panel.innerHTML = `
+  list.innerHTML = `
     <div class="table-scroll"><table>
       <thead><tr><th>#</th><th>Channel</th><th>Started</th><th>Last activity</th><th></th></tr></thead>
       <tbody>${rows || "<tr><td colspan='5' class='muted'>No conversations yet.</td></tr>"}</tbody>
-    </table></div>
-    <div id="conversation-thread"></div>`;
+    </table></div>`;
 }
 
 async function viewConversation(conversationId) {
+  const restaurantId = currentRestaurantId;
+  const id = Number(conversationId);
+  const thread = document.getElementById("conversation-thread");
+  if (thread) thread.innerHTML = `<div class="thread"><p class="muted">Loading conversation #${id}…</p></div>`;
   let response;
   try {
-    response = await api(`/admin/restaurant/${currentRestaurantId}/conversations/${conversationId}/messages`);
+    response = await api(`/admin/restaurant/${restaurantId}/conversations/${id}/messages`);
   } catch (err) {
-    showGlobalError("Could not load messages. Please check your connection and try again.");
+    if (thread) thread.innerHTML = "";
+    if (err.message !== "unauthorized") showGlobalError("Could not load messages. Please check your connection and try again.");
     return;
   }
-  if (!response.ok) { showGlobalError(await describeError(response, "Could not load messages.")); return; }
+  if (restaurantId !== currentRestaurantId) return;
+  if (!response.ok) {
+    if (thread) thread.innerHTML = "";
+    showGlobalError(await describeError(response, "Could not load messages."));
+    return;
+  }
   const messages = await response.json();
 
+  // Customer messages and AI replies are untrusted text: escaped, never markup.
   const html = messages.map(m => `
     <div class="msg ${m.role === "user" ? "user" : "assistant"}">
       ${escapeHtml(m.content)}
-      <span class="meta">${m.role} · ${new Date(m.created_at).toLocaleString()}${m.triggered_tool_call ? " · booking tool called" : ""}</span>
+      <span class="meta">${m.role === "user" ? "customer" : "assistant"} · ${new Date(m.created_at).toLocaleString()}${m.triggered_tool_call ? " · AI tool used" : ""}</span>
     </div>`).join("");
 
-  document.getElementById("conversation-thread").innerHTML = `
-    <div class="thread"><h2>Conversation #${conversationId}</h2>${html || "<p class='muted'>No messages.</p>"}</div>`;
+  const target = document.getElementById("conversation-thread");
+  if (!target) return;
+  target.innerHTML = `
+    <div class="thread" id="conversation-transcript"><h2>Conversation #${id}</h2>${html || "<p class='muted'>No messages.</p>"}</div>`;
+  target.scrollIntoView({ block: "nearest" });
+}
+
+// ---------------------------------------------------------------
+// Needs attention — AI receptionist staff handoffs (Receptionist Task 5)
+// ---------------------------------------------------------------
+// Uses the Task 4 API: GET .../conversations?needs_attention=true and
+// POST .../conversations/{id}/resolve-handoff, through the same api()
+// helper as every other tab (session cookie + CSRF, or API key; a 401
+// signs out). Every value from a handoff — above all the AI-written
+// summary, which a customer can influence — is rendered ONLY via
+// escapeHtml(); ids are coerced with Number(); buttons are wired with
+// addEventListener on data-* ids, never inline handlers built from
+// response data. The Resolve button is shown only to roles holding
+// conversations.manage (app/roles.py: owner, manager, front desk; never
+// platform support). The server stays the authority: a 403 is shown, not
+// assumed away.
+
+const HANDOFF_MANAGER_ROLES = ["owner", "manager", "front_desk"];
+const HANDOFF_REASON_LABELS = {
+  complaint: "Complaint",
+  allergy_or_safety: "Allergy, health or safety",
+  question_not_covered: "Unanswered question",
+  customer_requested_human: "Asked for a person",
+  other: "Other",
+};
+const HANDOFF_EMAIL_LABELS = {
+  sent: ["on", "Staff emailed"],
+  scheduled: ["warn", "Email being sent"],
+  failed: ["critical", "Staff email failed"],
+  no_verified_recipient: ["off", "Dashboard only — no staff email on file"],
+  not_configured: ["off", "Dashboard only — email not set up"],
+  rate_limited: ["warn", "Dashboard only — email limit reached"],
+};
+const HANDOFF_CHANNEL_LABELS = { web: "Website chat", widget: "Website widget", whatsapp: "WhatsApp" };
+
+function canManageHandoffs(restaurantId) {
+  if (!identity) return false;
+  if (identity.is_superadmin) return true;
+  if (identity.platform_role) return false;   // platform support is read-only
+  const grant = (identity.restaurant_access || []).find(a => Number(a.restaurant_id) === Number(restaurantId));
+  return Boolean(grant && HANDOFF_MANAGER_ROLES.includes(grant.role));
+}
+
+// API timestamps are naive UTC ("2026-12-22T10:00:00"): read them as UTC.
+function formatUtcTimestamp(value) {
+  if (!value) return "";
+  const text = String(value);
+  const date = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(text) ? text : text + "Z");
+  return isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+function updateHandoffCount(count) {
+  const badge = document.getElementById("handoff-count");
+  if (!badge) return;
+  const n = Number(count) || 0;
+  badge.hidden = n === 0;
+  badge.textContent = n ? String(n) : "";
+  badge.setAttribute("aria-label", n ? `${n} need${n === 1 ? "s" : ""} attention` : "");
+}
+
+async function fetchOpenHandoffs(restaurantId) {
+  return api(`/admin/restaurant/${restaurantId}/conversations?needs_attention=true&limit=200`);
+}
+
+// Tab badge only: silent on any failure (e.g. a role without conversation
+// access gets 403 — no badge, no error).
+async function refreshHandoffCount(restaurantId) {
+  updateHandoffCount(0);
+  if (!restaurantId) return;
+  try {
+    const response = await fetchOpenHandoffs(restaurantId);
+    if (restaurantId !== currentRestaurantId || !response.ok) return;
+    updateHandoffCount((await response.json()).length);
+  } catch (err) { /* signed out, or offline: no badge */ }
+}
+
+function renderHandoff(c, canManage) {
+  const id = Number(c.id);
+  const reason = HANDOFF_REASON_LABELS[c.handoff_reason] || c.handoff_reason || "Other";
+  const [pillClass, emailLabel] = HANDOFF_EMAIL_LABELS[c.handoff_email_status]
+    || ["off", c.handoff_email_status || "No staff email"];
+  const channel = HANDOFF_CHANNEL_LABELS[c.channel] || c.channel || "";
+  return `
+    <article class="handoff" data-conversation-id="${id}">
+      <div class="handoff-head">
+        <strong>Conversation #${id}</strong>
+        <span class="status-pill critical handoff-reason">${escapeHtml(reason)}</span>
+      </div>
+      <p class="handoff-summary">${escapeHtml(c.handoff_summary || "No summary was provided.")}</p>
+      <div class="handoff-meta">
+        <span class="handoff-time">Flagged ${escapeHtml(formatUtcTimestamp(c.handoff_requested_at))}</span>
+        <span class="handoff-channel">${escapeHtml(channel)}</span>
+        <span class="status-pill ${pillClass} handoff-email">${escapeHtml(emailLabel)}</span>
+      </div>
+      <div class="handoff-actions">
+        <button type="button" data-view-conversation="${id}">Read conversation</button>
+        ${canManage ? `<button type="button" class="primary" data-resolve="${id}">Mark resolved</button>` : ""}
+      </div>
+    </article>`;
+}
+
+function showHandoffNotice(kind, message) {
+  const notice = document.getElementById("needs-attention-notice");
+  if (!notice) return;
+  notice.innerHTML = message
+    ? `<div class="${kind === "error" ? "error-banner" : "notice-banner"}">${escapeHtml(message)}</div>`
+    : "";
+}
+
+async function loadNeedsAttention(restaurantId) {
+  const body = document.getElementById("needs-attention-body");
+  if (!body) return;
+  body.setAttribute("aria-busy", "true");
+  body.innerHTML = `<p class="muted">Loading…</p>`;
+  const stillCurrent = () => restaurantId === currentRestaurantId && document.getElementById("needs-attention-body") === body;
+  const failed = (message) => {
+    body.removeAttribute("aria-busy");
+    body.innerHTML = `<div class="error-banner">${escapeHtml(message)}</div>
+      <div class="handoff-actions"><button type="button" id="needs-attention-retry">Try again</button></div>`;
+    document.getElementById("needs-attention-retry").addEventListener("click", () => loadNeedsAttention(restaurantId));
+  };
+
+  let response;
+  try {
+    response = await fetchOpenHandoffs(restaurantId);
+  } catch (err) {
+    if (err.message === "unauthorized" || !stillCurrent()) return;   // signed out / switched away
+    failed("Could not load conversations that need attention. Please check your connection and try again.");
+    return;
+  }
+  if (!stillCurrent()) return;
+  if (response.status === 403) {
+    body.removeAttribute("aria-busy");
+    body.innerHTML = `<p class="muted">Your role at this restaurant can't view conversations.</p>`;
+    updateHandoffCount(0);
+    return;
+  }
+  if (!response.ok) {
+    failed(await describeError(response, "Could not load conversations that need attention."));
+    return;
+  }
+  const items = await response.json();
+  if (!stillCurrent()) return;
+  updateHandoffCount(items.length);
+  body.removeAttribute("aria-busy");
+  if (!items.length) {
+    body.innerHTML = `<p class="muted" id="needs-attention-empty">Nothing needs attention right now. When the AI receptionist hands a customer to your team, it appears here.</p>`;
+    return;
+  }
+  const canManage = canManageHandoffs(restaurantId);
+  body.innerHTML = `<div class="handoff-list">${items.map(c => renderHandoff(c, canManage)).join("")}</div>`
+    + (canManage ? "" : `<p class="muted" id="needs-attention-readonly">You can read these conversations, but your role can't mark them resolved.</p>`);
+  body.querySelectorAll("[data-view-conversation]").forEach(button => {
+    button.addEventListener("click", () => viewConversation(Number(button.dataset.viewConversation)));
+  });
+  body.querySelectorAll("[data-resolve]").forEach(button => {
+    button.addEventListener("click", () => resolveHandoff(restaurantId, Number(button.dataset.resolve), button));
+  });
+}
+
+async function resolveHandoff(restaurantId, conversationId, button) {
+  showHandoffNotice("", "");
+  button.disabled = true;
+  button.textContent = "Resolving…";
+  const restore = () => { button.disabled = false; button.textContent = "Mark resolved"; };
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/conversations/${conversationId}/resolve-handoff`, { method: "POST" });
+  } catch (err) {
+    if (err.message === "unauthorized") return;   // signed out; the sign-in screen explains why
+    restore();
+    showHandoffNotice("error", "Could not reach the server. Nothing was changed — please try again.");
+    return;
+  }
+  if (restaurantId !== currentRestaurantId) return;
+  if (response.status === 403) {
+    restore();
+    showHandoffNotice("error", "Your role at this restaurant can't mark conversations resolved.");
+    return;
+  }
+  if (!response.ok) {
+    restore();
+    showHandoffNotice("error", await describeError(response, "Could not mark this conversation resolved."));
+    return;
+  }
+  showHandoffNotice("success", `Conversation #${conversationId} marked as resolved.`);
+  await loadNeedsAttention(restaurantId);
 }
 
 // ---------------------------------------------------------------
