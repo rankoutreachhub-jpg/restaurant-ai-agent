@@ -15,7 +15,7 @@ is the one place that must use near-term real dates, since that is
 exactly what it's testing — no other test file touches these dates, so
 there is no collision risk.
 
-"Now" is controlled via monkeypatching app.booking._current_restaurant_time
+"Now" is controlled via monkeypatching app.restaurant_time._utc_now (the one real clock)
 (see that function's own docstring) rather than faking the system clock,
 so each test is deterministic regardless of when it actually runs. Where
 a test doesn't need a controlled "now" (the schema-level past-date
@@ -30,12 +30,12 @@ falls within hours, regardless of which real weekday "today"/"tomorrow"
 happens to be when this file runs.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
 
-from app import booking, models, schemas
+from app import models, restaurant_time, schemas
 from app.booking import BookingConflictError, RESTAURANT_TIMEZONE, create_booking
 
 _SAFE_TIME = time(12, 0)
@@ -50,7 +50,7 @@ def _make_booking_data(**overrides):
         customer_name="Same-Day Test Customer",
         phone="01111 222333",
         email="same-day-test@example.com",
-        booking_date=date.today(),
+        booking_date=_uk_today(),
         booking_time=_SAFE_TIME,
         party_size=2,
         notes=None,
@@ -60,11 +60,19 @@ def _make_booking_data(**overrides):
 
 
 def _freeze_now(monkeypatch, fixed: datetime) -> None:
-    monkeypatch.setattr(booking, "_current_restaurant_time", lambda: fixed)
+    # Receptionist Task 6: freeze the ONE real clock (app/restaurant_time.py)
+    # so booking.py, schemas.py's date validation and knowledge.py all see
+    # the same frozen UK moment.
+    monkeypatch.setattr(restaurant_time, "_utc_now", lambda: fixed.astimezone(timezone.utc))
+
+
+def _uk_today() -> date:
+    """The UK restaurant date (not the server's UTC date)."""
+    return restaurant_time.today()
 
 
 def _today_at(hour: int, minute: int = 0) -> datetime:
-    today = date.today()
+    today = _uk_today()
     return datetime(today.year, today.month, today.day, hour, minute, tzinfo=RESTAURANT_TIMEZONE)
 
 
@@ -75,7 +83,7 @@ def test_today_with_a_future_time_is_allowed(db, monkeypatch):
     result = create_booking(
         db, restaurant,
         _make_booking_data(
-            booking_date=date.today(), booking_time=_SAFE_TIME,
+            booking_date=_uk_today(), booking_time=_SAFE_TIME,
             phone="c2-future-01", email="c2-future-01@example.com",
         ),
     )
@@ -90,7 +98,7 @@ def test_today_with_a_past_time_is_rejected(db, monkeypatch):
         create_booking(
             db, restaurant,
             _make_booking_data(
-                booking_date=date.today(), booking_time=_SAFE_TIME,
+                booking_date=_uk_today(), booking_time=_SAFE_TIME,
                 phone="c2-past-01", email="c2-past-01@example.com",
             ),
         )
@@ -101,7 +109,7 @@ def test_tomorrow_with_a_valid_opening_hours_time_is_allowed(db, monkeypatch):
     # "now" fixed late in the day — must have no bearing on a booking
     # dated tomorrow, only on one dated today.
     _freeze_now(monkeypatch, _today_at(23, 0))
-    tomorrow = date.today() + timedelta(days=1)
+    tomorrow = _uk_today() + timedelta(days=1)
 
     result = create_booking(
         db, restaurant,
@@ -118,7 +126,7 @@ def test_yesterday_is_rejected():
     booking_date validator, unchanged by this fix) — locked in here as
     part of C2's required test list, not a new behavior. A past date is
     rejected at construction time, before booking.py is ever reached."""
-    yesterday = date.today() - timedelta(days=1)
+    yesterday = _uk_today() - timedelta(days=1)
     with pytest.raises(ValidationError):
         schemas.BookingCreate(
             customer_name="Yesterday Test",
@@ -137,7 +145,7 @@ def test_boundary_around_the_current_time(db, monkeypatch):
     time is rejected."""
     restaurant = _restaurant(db)
     _freeze_now(monkeypatch, _today_at(12, 0))
-    today = date.today()
+    today = _uk_today()
 
     # Exactly "now" — not yet past, so allowed.
     at_now = create_booking(
@@ -177,7 +185,7 @@ def test_future_dated_booking_is_never_affected_by_the_same_day_check(db, monkey
     convention, just confirming this new check doesn't reach it."""
     restaurant = _restaurant(db)
     _freeze_now(monkeypatch, _today_at(23, 59))
-    far_future = date.today() + timedelta(days=60)
+    far_future = _uk_today() + timedelta(days=60)
 
     result = create_booking(
         db, restaurant,

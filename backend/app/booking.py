@@ -37,11 +37,9 @@ import logging
 import re
 from datetime import date as date_type, datetime, time as time_type
 from typing import Optional, Tuple
-from zoneinfo import ZoneInfo
-
 from sqlalchemy.orm import Session
 
-from . import models, schemas
+from . import models, restaurant_time, schemas
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +59,11 @@ BOOKING_DURATION_MINUTES = 90
 # GMT/BST transition automatically, without a new hand-rolled offset
 # table. Genuine multi-timezone support (a per-restaurant timezone
 # field) is explicitly out of scope for this fix.
-RESTAURANT_TIMEZONE = ZoneInfo("Europe/London")
+# Receptionist Task 6: the zone and the clock now live in
+# app/restaurant_time.py, shared with booking-date validation
+# (schemas.py) and the AI's date context (knowledge.py), so all three
+# agree on the same UK calendar date.
+RESTAURANT_TIMEZONE = restaurant_time.RESTAURANT_TIMEZONE
 
 
 class BookingConflictError(Exception):
@@ -87,7 +89,7 @@ def _current_restaurant_time() -> datetime:
     real clock for same-day booking checks, so a test can monkeypatch
     this single function to control "now" without needing to fake the
     system clock itself."""
-    return datetime.now(RESTAURANT_TIMEZONE)
+    return restaurant_time.now()
 
 
 def _is_same_day_time_already_past(

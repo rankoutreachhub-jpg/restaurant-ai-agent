@@ -28,10 +28,10 @@ meantime, using app/booking.py's own seating_capacity concept rather
 than a second, separate notion of "availability".
 """
 
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sqlalchemy.orm import Session
-from . import models
+from . import models, restaurant_time
 
 # How many days ahead the availability summary covers — deliberately
 # short to keep the context concise, per Stage 2b's brief.
@@ -85,8 +85,22 @@ def build_restaurant_context(db: Session, restaurant_id: int) -> str:
 
     lines = []
 
-    today = date.today()
+    # UK restaurant time (Receptionist Task 6) — never the server's UTC
+    # date, which is a day behind from 00:00 to 01:00 during BST.
+    now = restaurant_time.now()
+    today = now.date()
+    tomorrow = today + timedelta(days=1)
     lines.append(f"CURRENT DATE: {today.isoformat()} ({today.strftime('%A')})")
+    lines.append(f"CURRENT TIME: {now.strftime('%H:%M')} UK time ({now.tzname()})")
+    lines.append(f"TOMORROW: {tomorrow.isoformat()} ({tomorrow.strftime('%A')})")
+    lines.append(
+        "DATES: All dates and times are UK (Europe/London). Work out 'today', 'tomorrow' "
+        "and weekday names from the dates above and the AVAILABILITY SUMMARY below, which "
+        "lists the exact date of each of the next 7 days. A plain weekday name (e.g. 'Friday') "
+        "means the next such date in that list. If the customer's meaning is unclear (e.g. "
+        "'next Friday' could be this week's or the following week's), confirm the exact date "
+        "with them before booking."
+    )
 
     # --- Basic info ---
     lines.append(f"\nRESTAURANT NAME: {restaurant.name}")

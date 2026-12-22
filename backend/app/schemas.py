@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from typing import Annotated, List, Literal, Optional
 
+from . import restaurant_time
 from .plans import PlanCode
 from .roles import RestaurantRole
 from .subscriptions import SubscriptionStatus
@@ -194,7 +195,9 @@ BookingStatus = Literal["confirmed", "cancelled"]
 def _validate_booking_date(value: Optional[date_type]) -> Optional[date_type]:
     if value is None:
         return value
-    today = date_type.today()
+    # UK restaurant date (Receptionist Task 6), not the server's UTC date —
+    # the same calendar booking.py and the AI's context use.
+    today = restaurant_time.today()
     if value < today:
         raise ValueError("booking_date cannot be in the past")
     if (value - today).days > BOOKING_MAX_ADVANCE_DAYS:
