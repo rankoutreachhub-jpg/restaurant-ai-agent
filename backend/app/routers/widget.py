@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from .. import conversations, knowledge, llm, models, schemas
 from ..booking_notifications import send_confirmation_email_task
 from ..booking_tool import make_booking_tool_handler
+from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
 from ..database import get_db
 from ..rate_limit import widget_chat_rate_limiter, widget_config_rate_limiter
 from ..subscription_enforcement import check_conversation_quota, check_subscription_status_allows_service
@@ -127,6 +128,7 @@ def widget_chat(
         # Filled only by bookings the tool actually CONFIRMED (a rejected
         # attempt adds nothing) — Receptionist Task 3.
         confirmed_booking_ids: list = []
+        handoff_notify_ids: list = []
         book_tool_handler = (
             make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
             if config.booking_enabled
@@ -138,6 +140,11 @@ def widget_chat(
             history=history,
             restaurant_context=restaurant_context,
             book_tool_handler=book_tool_handler,
+            # Receptionist Task 4: staff handoff — committed with the turn
+            # by persist_turn() below, like routers/chat.py.
+            handoff_tool_handler=make_handoff_tool_handler(
+                db, restaurant, conversation, tool_call_flag, handoff_notify_ids
+            ),
         )
 
         # Only reached once a reply genuinely exists — see
@@ -162,6 +169,7 @@ def widget_chat(
         # Resend Idempotency-Key).
         for booking_id in dict.fromkeys(confirmed_booking_ids):
             background_tasks.add_task(send_confirmation_email_task, booking_id)
+        schedule_notifications(background_tasks, db, handoff_notify_ids)
 
         return schemas.ChatResponse(reply=reply)
 

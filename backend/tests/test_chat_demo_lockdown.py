@@ -47,6 +47,11 @@ class FakeGemini:
                                candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=[]))])
 
 
+def _declared(generate_config):
+    """Names of the functions offered to the model on one Gemini call."""
+    return {d.name for tool in (generate_config.tools or []) for d in tool.function_declarations}
+
+
 @pytest.fixture()
 def emails(monkeypatch):
     sent = []
@@ -170,7 +175,7 @@ def test_bookings_disabled_means_no_booking_tool_and_no_booking(client, monkeypa
     try:
         response = _chat(client)
         assert response.status_code == 200
-        assert gemini.calls[0].tools is None          # the model was offered no booking tool
+        assert llm_module.BOOKING_TOOL_NAME not in _declared(gemini.calls[0])   # no booking tool offered
         db.expire_all()
         assert db.query(models.Booking).filter_by(customer_name="Should Not Book").count() == 0
         assert emails == []
@@ -185,7 +190,7 @@ def test_bookings_enabled_for_the_demo_restaurant(client, monkeypatch, db, email
     gemini = FakeGemini(monkeypatch, booking_args=_booking_args("Allowed Booking"))
     response = _chat(client)
     assert response.status_code == 200
-    assert gemini.calls[0].tools                      # booking tool offered
+    assert llm_module.BOOKING_TOOL_NAME in _declared(gemini.calls[0])   # booking tool offered
     db.expire_all()
     booking = db.query(models.Booking).filter_by(customer_name="Allowed Booking").one()
     assert booking.restaurant_id == demo
@@ -197,7 +202,7 @@ def test_missing_widget_config_fails_closed_for_bookings(client, monkeypatch, db
     monkeypatch.setattr(chat_router, "_booking_enabled", lambda db_, restaurant: False)
     gemini = FakeGemini(monkeypatch, booking_args=_booking_args("No Config Booking"))
     assert _chat(client).status_code == 200
-    assert gemini.calls[0].tools is None
+    assert llm_module.BOOKING_TOOL_NAME not in _declared(gemini.calls[0])
     db.expire_all()
     assert db.query(models.Booking).filter_by(restaurant_id=demo, customer_name="No Config Booking").count() == 0
 

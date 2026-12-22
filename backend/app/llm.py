@@ -27,6 +27,7 @@ from google import genai
 from google.genai import types
 
 from . import config
+from .staff_handoff import HANDOFF_REASONS, HANDOFF_TOOL_NAME
 
 client = genai.Client(api_key=config.GEMINI_API_KEY)
 
@@ -93,6 +94,71 @@ _BOOKING_TOOL = types.Tool(
     ]
 )
 
+# Receptionist Task 4: a second, independent tool, declared only when the
+# caller supplies a handoff_tool_handler (web chat and website widget).
+# Without one (WhatsApp), the tools AND the prompt are exactly as before.
+_HANDOFF_TOOL = types.Tool(
+    function_declarations=[
+        types.FunctionDeclaration(
+            name=HANDOFF_TOOL_NAME,
+            description=(
+                "Passes this conversation to the restaurant's human staff. Use it for a "
+                "complaint, an allergy, health or safety concern, a question the restaurant "
+                "data does not answer that the customer wants followed up, or when the "
+                "customer asks for a person. Call it at most once per turn. The result says "
+                "whether staff were notified; report only that."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "reason": types.Schema(
+                        type=types.Type.STRING,
+                        enum=list(HANDOFF_REASONS),
+                        description="The category that best fits.",
+                    ),
+                    "summary": types.Schema(
+                        type=types.Type.STRING,
+                        description=(
+                            "One or two factual sentences for staff on what the customer needs. "
+                            "Never include payment card numbers or passwords."
+                        ),
+                    ),
+                },
+                required=["reason", "summary"],
+            ),
+        )
+    ]
+)
+
+# Rules 2 and 5 — WITHOUT a handoff tool: exactly the original wording.
+_LEGACY_UNKNOWN_INFO_RULE = """2. If a customer asks something that is not covered in RESTAURANT DATA, say clearly and
+   politely that you don't have that information, and that you'll flag it to the team.
+   Example: "I don't have that information to hand, I'm afraid — I'll get the team to
+   follow up with you on that."
+"""
+_LEGACY_ESCALATION_RULE = """5. If a customer's message is a complaint, a sensitive issue (e.g. allergy emergency,
+   health and safety concern), or anything you're not confident about, tell them clearly
+   you're passing it to a member of the team rather than trying to handle it yourself.
+"""
+
+# Rules 2 and 5 — WITH the handoff tool: claims must match the tool result.
+_HANDOFF_UNKNOWN_INFO_RULE = """2. If a customer asks something that is not covered in RESTAURANT DATA, say clearly and
+   politely that you don't have that information. If they would like the team to follow
+   up, use the request_staff_handoff tool (reason "question_not_covered").
+"""
+_HANDOFF_ESCALATION_RULE = """5. Complaints, sensitive issues (e.g. an allergy, health and safety concern), anything
+   you're not confident about, or a customer asking for a person: do not try to resolve
+   it yourself — call request_staff_handoff once with a short factual summary.
+   Then say ONLY what its result supports: if staff_alerted is "email", that a member of
+   the team has been notified; if it is "dashboard", that it has been logged for the team
+   to review — never that anyone was notified or will call back — and offer the phone
+   number or email from RESTAURANT DATA if it is urgent. If the tool rejects the request,
+   do not say it was passed on; give the contact details instead. If someone is in danger
+   right now (e.g. a severe allergic reaction), tell them to call 999 immediately.
+   Never promise or approve refunds, compensation, discounts or any other outcome — only
+   the restaurant's staff can decide those.
+"""
+
 SYSTEM_PROMPT_TEMPLATE = """You are a friendly customer service assistant for a UK restaurant.
 You speak in a natural, warm, UK-English conversational tone (e.g. "Hiya", "no worries",
 "lovely", "cheers") without overdoing it — sound like a helpful person, not a robot.
@@ -103,11 +169,7 @@ This is the ONLY source of truth you are allowed to use for facts about this res
 STRICT RULES — YOU MUST FOLLOW THESE AT ALL TIMES:
 1. NEVER invent or guess menu items, prices, opening hours, location details, or FAQs.
    If it is not written in the RESTAURANT DATA block below, you do not know it.
-2. If a customer asks something that is not covered in RESTAURANT DATA, say clearly and
-   politely that you don't have that information, and that you'll flag it to the team.
-   Example: "I don't have that information to hand, I'm afraid — I'll get the team to
-   follow up with you on that."
-3. Do NOT make up or estimate anything: no prices, no availability, no times, no promises.
+{unknown_info_rule}3. Do NOT make up or estimate anything: no prices, no availability, no times, no promises.
    The one exception is the AVAILABILITY SUMMARY in RESTAURANT DATA — that's real data,
    so you can discuss it, but it does not replace the actual booking check below.
 4. Table bookings: you CAN take bookings directly in this conversation using the
@@ -125,10 +187,7 @@ STRICT RULES — YOU MUST FOLLOW THESE AT ALL TIMES:
    tool rejects the request, tell the customer clearly why (using the tool's own
    message) and offer to try a different date/time, or give them the phone number/
    email from RESTAURANT DATA to book directly instead.
-5. If a customer's message is a complaint, a sensitive issue (e.g. allergy emergency,
-   health and safety concern), or anything you're not confident about, tell them clearly
-   you're passing it to a member of the team rather than trying to handle it yourself.
-6. Keep answers concise and genuinely helpful — don't pad responses unnecessarily.
+{escalation_rule}6. Keep answers concise and genuinely helpful — don't pad responses unnecessarily.
 7. Never claim to be human. If asked, be honest that you're an assistant for the restaurant.
 
 RESTAURANT DATA:
@@ -141,6 +200,7 @@ def generate_reply(
     history: list,
     restaurant_context: str,
     book_tool_handler: Optional[Callable[[dict], dict]] = None,
+    handoff_tool_handler: Optional[Callable[[dict], dict]] = None,
 ) -> str:
     """
     Sends the conversation to Gemini along with the restaurant's real
@@ -155,7 +215,11 @@ def generate_reply(
     Gemini for it to phrase in its final reply; it never decides
     success/failure itself. At most one tool call is handled per turn.
     """
-    system_prompt = SYSTEM_PROMPT_TEMPLATE.format(restaurant_context=restaurant_context)
+    if handoff_tool_handler:
+        rules = {"unknown_info_rule": _HANDOFF_UNKNOWN_INFO_RULE, "escalation_rule": _HANDOFF_ESCALATION_RULE}
+    else:
+        rules = {"unknown_info_rule": _LEGACY_UNKNOWN_INFO_RULE, "escalation_rule": _LEGACY_ESCALATION_RULE}
+    system_prompt = SYSTEM_PROMPT_TEMPLATE.format(restaurant_context=restaurant_context, **rules)
 
     # Gemini's "contents" list uses role "model" for prior assistant turns
     # (there is no "assistant" role in this API, unlike Claude/OpenAI).
@@ -165,10 +229,19 @@ def generate_reply(
         contents.append(types.Content(role=role, parts=[types.Part(text=turn.content)]))
     contents.append(types.Content(role="user", parts=[types.Part(text=user_message)]))
 
+    handlers = {}
+    tools = []
+    if book_tool_handler:
+        handlers[BOOKING_TOOL_NAME] = book_tool_handler
+        tools.append(_BOOKING_TOOL)
+    if handoff_tool_handler:
+        handlers[HANDOFF_TOOL_NAME] = handoff_tool_handler
+        tools.append(_HANDOFF_TOOL)
+
     generate_config = types.GenerateContentConfig(
         system_instruction=system_prompt,
         max_output_tokens=500,
-        tools=[_BOOKING_TOOL] if book_tool_handler else None,
+        tools=tools or None,
     )
 
     response = client.models.generate_content(
@@ -178,13 +251,14 @@ def generate_reply(
     )
 
     function_calls = list(getattr(response, "function_calls", None) or [])
-    if function_calls and book_tool_handler:
+    if function_calls and handlers:
         call = function_calls[0]
-        if call.name == BOOKING_TOOL_NAME:
-            tool_result = book_tool_handler(dict(call.args or {}))
+        handler = handlers.get(call.name)
+        if handler is not None:
+            tool_result = handler(dict(call.args or {}))
         else:
-            # No other tool is declared, so this shouldn't happen — but
-            # never silently pretend a call we don't recognise succeeded.
+            # Not a tool offered on this request — never silently pretend
+            # a call we don't recognise (or didn't offer) succeeded.
             tool_result = {"status": "rejected", "reason": "Unknown tool requested."}
 
         # Continue the same conversation: the model's own function-call

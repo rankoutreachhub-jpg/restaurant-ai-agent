@@ -420,7 +420,10 @@ def test_booking_disabled_widget_never_offers_the_tool_to_gemini(client, monkeyp
         "message": f"Book me a table for 2 on {d.isoformat()} at {_SAFE_TIME}"
     })
     assert response.status_code == 200
-    assert captured_tools == [None]
+    # Only the staff-handoff tool (Receptionist Task 4) — never create_booking.
+    [tools] = captured_tools
+    declared = {d.name for tool in (tools or []) for d in tool.function_declarations}
+    assert llm_module.BOOKING_TOOL_NAME not in declared
 
     db.expire_all()
     assert db.query(models.Booking).filter(models.Booking.restaurant_id == second_restaurant).count() == 0
@@ -438,7 +441,8 @@ def test_booking_enabled_widget_does_offer_the_tool(client, monkeypatch, admin_h
     monkeypatch.setattr(llm_module.client.models, "generate_content", fake_generate_content)
 
     client.post(_chat_url(created["widget_key"]), json={"message": "hi"})
-    assert captured_tools[0] is not None
+    declared = {d.name for tool in (captured_tools[0] or []) for d in tool.function_declarations}
+    assert llm_module.BOOKING_TOOL_NAME in declared
 
 
 # --- Rate limiting ---

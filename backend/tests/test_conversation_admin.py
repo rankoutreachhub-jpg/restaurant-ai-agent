@@ -49,7 +49,12 @@ def test_list_conversations_with_admin_key_succeeds_and_hides_public_token(clien
     assert len(body) >= 1
     for entry in body:
         assert "public_token" not in entry
-        assert set(entry.keys()) == {"id", "restaurant_id", "channel", "created_at", "updated_at"}
+        assert set(entry.keys()) == {
+            "id", "restaurant_id", "channel", "created_at", "updated_at",
+            # Receptionist Task 4: staff handoff state (no public_token, no external_id).
+            "needs_attention", "handoff_reason", "handoff_summary", "handoff_requested_at",
+            "handoff_email_status", "handoff_resolved_at",
+        }
 
 
 def test_list_conversations_ordered_most_recent_first(client, monkeypatch, admin_headers):

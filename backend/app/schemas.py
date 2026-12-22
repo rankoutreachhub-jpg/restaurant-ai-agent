@@ -625,6 +625,13 @@ class ConversationOut(BaseModel):
     channel: str
     created_at: datetime
     updated_at: datetime
+    # Receptionist Task 4 — staff handoff (see app/staff_handoff.py).
+    needs_attention: bool = False
+    handoff_reason: Optional[str] = None
+    handoff_summary: Optional[str] = None
+    handoff_requested_at: Optional[datetime] = None
+    handoff_email_status: Optional[str] = None
+    handoff_resolved_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 

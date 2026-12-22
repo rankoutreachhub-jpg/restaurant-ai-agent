@@ -12,7 +12,7 @@ by restaurant_id. This is the "future-proofing" the user asked for.
 
 from datetime import datetime
 
-from sqlalchemy import Column, Index, Integer, String, Float, Boolean, ForeignKey, Text, Date, Time, DateTime, UniqueConstraint, text
+from sqlalchemy import Column, Index, Integer, String, Float, Boolean, ForeignKey, Text, Date, Time, DateTime, UniqueConstraint, false, text
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -245,6 +245,7 @@ class Conversation(Base):
             "ix_conversations_restaurant_channel_external",
             "restaurant_id", "channel", "external_id",
         ),
+        Index("ix_conversations_restaurant_needs_attention", "restaurant_id", "needs_attention"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -254,6 +255,20 @@ class Conversation(Base):
     external_id = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    # AI Receptionist Task 4 — human staff handoff (see app/staff_handoff.py).
+    # needs_attention: an open handoff staff have not resolved yet.
+    # handoff_email_status: what happened to the staff email for the
+    # CURRENT handoff — "scheduled" | "sent" | "failed" |
+    # "no_verified_recipient" | "not_configured" | "rate_limited".
+    needs_attention = Column(Boolean, nullable=False, default=False, server_default=false())
+    handoff_count = Column(Integer, nullable=False, default=0, server_default="0")
+    handoff_reason = Column(String(40), nullable=True)
+    handoff_summary = Column(String(500), nullable=True)
+    handoff_requested_at = Column(DateTime, nullable=True)
+    handoff_email_status = Column(String(40), nullable=True)
+    handoff_email_at = Column(DateTime, nullable=True)
+    handoff_resolved_at = Column(DateTime, nullable=True)
 
     restaurant = relationship("Restaurant")
     messages = relationship(

@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 
 from .. import config, conversations, models, schemas, knowledge, llm
 from ..booking_notifications import send_confirmation_email_task
+from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
 from ..booking_tool import make_booking_tool_handler
 from ..database import get_db
 from ..rate_limit import chat_rate_limiter
@@ -135,6 +136,7 @@ def chat(
 
         tool_call_flag: list = []
         confirmed_booking_ids: list = []
+        handoff_notify_ids: list = []
         reply = llm.generate_reply(
             user_message=request.message,
             history=history,
@@ -145,6 +147,12 @@ def chat(
                 make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
                 if _booking_enabled(db, restaurant)
                 else None
+            ),
+            # Receptionist Task 4: staff handoff. The handoff state rides on
+            # persist_turn()'s commit below, so it only exists if the
+            # customer actually gets this reply.
+            handoff_tool_handler=make_handoff_tool_handler(
+                db, restaurant, conversation, tool_call_flag, handoff_notify_ids
             ),
         )
 
@@ -170,6 +178,7 @@ def chat(
         # response or the booking itself. See app/booking_notifications.py.
         for booking_id in confirmed_booking_ids:
             background_tasks.add_task(send_confirmation_email_task, booking_id)
+        schedule_notifications(background_tasks, db, handoff_notify_ids)
 
         return schemas.ChatResponse(reply=reply)
 
