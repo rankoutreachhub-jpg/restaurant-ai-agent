@@ -26,7 +26,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
-from .. import conversations, knowledge, llm, models, schemas
+from .. import booking_policy, conversations, knowledge, llm, models, schemas
 from ..booking_notifications import send_confirmation_email_task
 from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..booking_tool import make_booking_tool_handler
@@ -132,7 +132,10 @@ def widget_chat(
         handoff_notify_ids: list = []
         book_tool_handler = (
             make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
-            if config.booking_enabled
+            # The restaurant's online-booking policy, shared with /chat and
+            # WhatsApp (app/booking_policy.py) — the same setting as
+            # config.booking_enabled, read in one place.
+            if booking_policy.online_booking_enabled(db, restaurant.id)
             else None
         )
 

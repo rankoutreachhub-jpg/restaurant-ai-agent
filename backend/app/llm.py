@@ -271,7 +271,9 @@ def generate_reply(
     )
 
     function_calls = list(getattr(response, "function_calls", None) or [])
-    if function_calls and handlers:
+    # Any tool call is answered, even when no tool was offered (e.g. WhatsApp
+    # with online booking off): an unanswered call would leave no reply text.
+    if function_calls:
         call = function_calls[0]
         handler = handlers.get(call.name)
         if handler is not None:

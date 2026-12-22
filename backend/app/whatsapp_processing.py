@@ -45,7 +45,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from . import conversations, knowledge, llm, models, whatsapp_client
+from . import booking_policy, conversations, knowledge, llm, models, whatsapp_client
 from .booking_tool import make_booking_tool_handler
 from .staff_booking_notifications import send_staff_booking_notification_task
 from .database import SessionLocal
@@ -210,8 +210,13 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
                 user_message=text_body,
                 history=history,
                 restaurant_context=restaurant_context,
-                book_tool_handler=make_booking_tool_handler(
-                    db, restaurant, tool_call_flag, confirmed_booking_ids
+                # Receptionist Task 10: the restaurant's online-booking switch
+                # now applies to WhatsApp too (app/booking_policy.py). Off:
+                # no booking tool, and the AI says plainly it can't book here.
+                book_tool_handler=(
+                    make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
+                    if booking_policy.online_booking_enabled(db, restaurant.id)
+                    else None
                 ),
             )
         except Exception:

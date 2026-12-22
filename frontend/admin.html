@@ -1308,7 +1308,7 @@ function renderWidgetPanel(panel, config) {
       <h2>Widget status &amp; settings</h2>
       <p>
         <span class="status-pill ${config.is_active ? "on" : "off"}">${config.is_active ? "Active" : "Inactive"}</span>
-        <span class="status-pill ${config.booking_enabled ? "on" : "off"}">${config.booking_enabled ? "Booking enabled" : "Booking disabled"}</span>
+        <span class="status-pill ${config.booking_enabled ? "on" : "off"}">${config.booking_enabled ? "Online booking on" : "Online booking off"}</span>
       </p>
       <form id="widget-settings-form">
         <div class="form-row">
@@ -1326,7 +1326,8 @@ function renderWidgetPanel(panel, config) {
         </div>
         <div class="form-row">
           <label><input type="checkbox" name="is_active" ${config.is_active ? "checked" : ""}> Active</label>
-          <label><input type="checkbox" name="booking_enabled" ${config.booking_enabled ? "checked" : ""}> Booking enabled</label>
+          <label><input type="checkbox" name="booking_enabled" ${config.booking_enabled ? "checked" : ""}> Online booking (website widget, website chat and WhatsApp)</label>
+          <p class="muted" id="online-booking-help" style="flex-basis:100%;margin:0;">When off, the AI receptionist can't take bookings on any of these channels and gives customers your phone number or email instead. Existing bookings and bookings you add here are not affected.</p>
         </div>
         <button type="submit">Save changes</button>
         <span class="save-feedback" id="widget-save-feedback"></span>

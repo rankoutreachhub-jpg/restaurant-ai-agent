@@ -44,7 +44,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
-from .. import config, conversations, models, schemas, knowledge, llm
+from .. import booking_policy, config, conversations, models, schemas, knowledge, llm
 from ..booking_notifications import send_confirmation_email_task
 from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
@@ -84,13 +84,10 @@ def _demo_restaurant_or_404(db: Session, requested_id) -> models.Restaurant:
 
 
 def _booking_enabled(db: Session, restaurant: models.Restaurant) -> bool:
-    """The restaurant's own booking switch (WidgetConfig.booking_enabled,
-    the same setting its widget honours). No config row means no AI
-    bookings — fail closed."""
-    widget_config = (
-        db.query(models.WidgetConfig).filter(models.WidgetConfig.restaurant_id == restaurant.id).first()
-    )
-    return bool(widget_config and widget_config.booking_enabled)
+    """The restaurant's online-booking switch — the one policy shared by
+    the widget, /chat and WhatsApp (app/booking_policy.py). No settings row
+    means no AI bookings — fail closed."""
+    return booking_policy.online_booking_enabled(db, restaurant.id)
 
 
 @router.post("", response_model=schemas.ChatResponse)

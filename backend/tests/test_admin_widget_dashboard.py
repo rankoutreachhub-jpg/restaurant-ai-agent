@@ -195,7 +195,7 @@ def test_create_widget_from_dashboard(
     page.wait_for_selector("#widget-settings-form", state="visible", timeout=5000)
     assert ".status-pill.on" in page.locator(".status-pill").first.get_attribute("class") or True
     assert page.locator(".status-pill").first.inner_text() == "Active"
-    assert page.locator(".status-pill").nth(1).inner_text() == "Booking enabled"
+    assert page.locator(".status-pill").nth(1).inner_text() == "Online booking on"
 
 
 def test_widget_tab_shows_the_auto_provisioned_config_for_a_freshly_onboarded_restaurant(
@@ -215,7 +215,7 @@ def test_widget_tab_shows_the_auto_provisioned_config_for_a_freshly_onboarded_re
     assert page.locator("#widget-settings-form").is_visible()
     assert page.locator("#create-widget-btn").count() == 0
     assert page.locator(".status-pill").first.inner_text() == "Inactive"
-    assert page.locator(".status-pill").nth(1).inner_text() == "Booking enabled"
+    assert page.locator(".status-pill").nth(1).inner_text() == "Online booking on"
 
 
 def test_load_existing_widget_config_populates_the_form(
@@ -238,7 +238,7 @@ def test_load_existing_widget_config_populates_the_form(
     assert page.locator(LANGUAGE_INPUT).input_value() == "en-US"
     assert page.locator(LOGO_INPUT).input_value() == "https://example.com/logo.png"
     assert page.locator(ACCENT_TEXT_INPUT).input_value() == "#123456"
-    assert page.locator(".status-pill").nth(1).inner_text() == "Booking disabled"
+    assert page.locator(".status-pill").nth(1).inner_text() == "Online booking off"
 
 
 # --- Update settings ---
@@ -304,7 +304,7 @@ def test_booking_toggle_updates_the_status_pill(
     page.uncheck(BOOKING_CHECKBOX)
     page.click(SAVE_BUTTON)
     page.wait_for_function(
-        "document.querySelectorAll('.status-pill')[1].textContent === 'Booking disabled'", timeout=5000
+        "document.querySelectorAll('.status-pill')[1].textContent === 'Online booking off'", timeout=5000
     )
 
 

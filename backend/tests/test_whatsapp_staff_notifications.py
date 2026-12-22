@@ -351,20 +351,19 @@ def test_widget_bookings_use_the_same_bounded_retry(
 
 # --- Policy left unchanged ---------------------------------------------------------
 
-def test_whatsapp_booking_rules_are_unchanged_by_the_widget_booking_switch(
+def test_whatsapp_follows_the_restaurants_online_booking_switch(
     client, monkeypatch, admin_headers, db, second_restaurant, whatsapp_number, outbox, wa_replies
 ):
-    """WhatsApp has never read WidgetConfig.booking_enabled. Whether it
-    should is an open policy question (reported, not changed here): a
-    restaurant with WIDGET booking off still books — and now notifies
-    staff — on WhatsApp, exactly as before Task 9 apart from the email."""
-    owner = _staff(second_restaurant, "owner")
+    """Task 10: the restaurant's online-booking switch now covers WhatsApp
+    too — switched off, nothing is booked and nobody is notified (full
+    cross-channel coverage in tests/test_unified_booking_control.py)."""
+    _staff(second_restaurant, "owner")
     t8._widget_key(client, admin_headers, second_restaurant, booking_enabled=False)
     pnid = _number(whatsapp_number, second_restaurant)
-    FakeGemini(monkeypatch, _args(customer="WA Widget Off"))
+    FakeGemini(monkeypatch, _args(customer="WA Switch Off"), final_text="Sorry, I can't book here.")
     process_incoming_message(pnid, _message())
-    assert _booking(db, second_restaurant, "WA Widget Off") is not None
-    assert [e["to"] for e in outbox.staff()] == [owner]
+    assert _booking(db, second_restaurant, "WA Switch Off") is None
+    assert outbox == [] and len(wa_replies) == 1
 
 
 def test_email_not_configured_sends_nothing_and_never_retries(

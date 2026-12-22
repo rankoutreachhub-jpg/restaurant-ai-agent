@@ -214,14 +214,13 @@ def test_demo_chat_follows_the_restaurants_booking_switch(client, monkeypatch, d
         db.commit()
 
 
-# --- WhatsApp: unchanged (gap reported separately) ----------------------------
+# --- WhatsApp follows the same switch (Receptionist Task 10) -----------------
 
-def test_whatsapp_still_always_offers_booking_with_the_original_wording():
-    """WhatsApp passes a booking handler unconditionally (it does not read
-    the widget's booking switch), so its prompt keeps the original rule 4.
-    Locked in here so any future change to that is deliberate."""
+def test_whatsapp_reads_the_same_online_booking_policy():
+    """Task 7 reported that WhatsApp ignored the switch; Task 10 made the
+    switch apply to every online channel. Behaviour is covered end to end
+    in tests/test_unified_booking_control.py."""
     import inspect
     from app import whatsapp_processing
     source = inspect.getsource(whatsapp_processing)
-    assert "book_tool_handler=make_booking_tool_handler(" in source
-    assert "booking_enabled" not in source
+    assert "booking_policy.online_booking_enabled(db, restaurant.id)" in source
