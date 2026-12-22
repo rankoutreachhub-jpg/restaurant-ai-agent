@@ -23,8 +23,14 @@ schemas.BookingCreate validation, and turns the outcome into a small
 structured result for the model to relay; it never writes anything
 itself and never claims success on its own authority.
 
+Receptionist Task 2: this endpoint is UNAUTHENTICATED, so it serves only
+the server-configured demo restaurant (config.DEMO_CHAT_RESTAURANT_ID;
+unset = disabled). A request naming any other restaurant gets the same
+generic 404, and the booking tool is offered only when that restaurant's
+own booking switch (WidgetConfig.booking_enabled) is on.
+
 Conversation persistence never touches this contract: restaurant_id is
-resolved server-side from the request body exactly as before, and the
+resolved server-side (the configured demo restaurant), and the
 LLM never sees or controls conversation identity — llm.py itself is
 completely unmodified by Step 5 (no new parameters, no changed return
 shape). The only new signal chat.py needs — whether the model actually
@@ -38,7 +44,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
-from .. import conversations, models, schemas, knowledge, llm
+from .. import config, conversations, models, schemas, knowledge, llm
 from ..booking_notifications import send_confirmation_email_task
 from ..booking_tool import make_booking_tool_handler
 from ..database import get_db
@@ -53,6 +59,37 @@ router = APIRouter(
     dependencies=[Depends(chat_rate_limiter)],
 )
 
+# One answer for every refusal (demo disabled, another restaurant named, or
+# the configured restaurant missing): nothing reveals which restaurant ids
+# exist or which one is the demo.
+_NOT_FOUND = HTTPException(status_code=404, detail="Not found")
+
+
+def _demo_restaurant_or_404(db: Session, requested_id) -> models.Restaurant:
+    """The public demo chat serves ONLY config.DEMO_CHAT_RESTAURANT_ID
+    (Receptionist Task 2). It is unauthenticated, so letting the caller
+    choose the restaurant let anyone use any restaurant's assistant: create
+    its bookings, consume its monthly conversation quota and AI spend, and
+    make it send branded confirmation emails to any address."""
+    demo_id = config.DEMO_CHAT_RESTAURANT_ID
+    if demo_id is None or (requested_id is not None and requested_id != demo_id):
+        raise _NOT_FOUND
+    restaurant = db.query(models.Restaurant).filter(models.Restaurant.id == demo_id).first()
+    if restaurant is None:
+        logger.warning("Demo chat is configured for a restaurant that does not exist")
+        raise _NOT_FOUND
+    return restaurant
+
+
+def _booking_enabled(db: Session, restaurant: models.Restaurant) -> bool:
+    """The restaurant's own booking switch (WidgetConfig.booking_enabled,
+    the same setting its widget honours). No config row means no AI
+    bookings — fail closed."""
+    widget_config = (
+        db.query(models.WidgetConfig).filter(models.WidgetConfig.restaurant_id == restaurant.id).first()
+    )
+    return bool(widget_config and widget_config.booking_enabled)
+
 
 @router.post("", response_model=schemas.ChatResponse)
 def chat(
@@ -62,13 +99,7 @@ def chat(
     db: Session = Depends(get_db),
 ):
     try:
-        restaurant = (
-            db.query(models.Restaurant)
-            .filter(models.Restaurant.id == request.restaurant_id)
-            .first()
-        )
-        if not restaurant:
-            raise HTTPException(status_code=404, detail="Restaurant not found")
+        restaurant = _demo_restaurant_or_404(db, request.restaurant_id)
 
         # Jantar SaaS Phase 3: a blocked subscription (past_due/canceled)
         # stops new customer AI service here, before any conversation is
@@ -86,7 +117,7 @@ def chat(
             check_conversation_quota(db, restaurant.id)
 
         # Resolving conversation identity happens entirely server-side,
-        # from the request body's restaurant_id and (optional)
+        # from the configured demo restaurant and the (optional)
         # conversation_token — never anything the LLM sees or supplies.
         # An unknown or cross-restaurant token behaves identically to no
         # token at all: silently start a new conversation for THIS
@@ -100,7 +131,7 @@ def chat(
         # exactly today's pre-Step-5 behavior, byte for byte.
         history = conversations.load_history(db, conversation) if not is_new else (request.history or [])
 
-        restaurant_context = knowledge.build_restaurant_context(db, request.restaurant_id)
+        restaurant_context = knowledge.build_restaurant_context(db, restaurant.id)
 
         tool_call_flag: list = []
         confirmed_booking_ids: list = []
@@ -108,8 +139,12 @@ def chat(
             user_message=request.message,
             history=history,
             restaurant_context=restaurant_context,
-            book_tool_handler=make_booking_tool_handler(
-                db, restaurant, tool_call_flag, confirmed_booking_ids
+            # No booking tool at all when the restaurant has bookings
+            # switched off: the model cannot create one even if it tries.
+            book_tool_handler=(
+                make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
+                if _booking_enabled(db, restaurant)
+                else None
             ),
         )
 

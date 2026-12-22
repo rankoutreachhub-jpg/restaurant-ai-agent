@@ -13,7 +13,7 @@ import itertools
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from app import models
+from app import config, models
 from app import llm as llm_module
 from app.database import SessionLocal
 
@@ -143,6 +143,10 @@ def test_token_from_another_restaurant_does_not_resume_or_leak(client, monkeypat
 
     captured = []
     _stub_plain_reply(monkeypatch, "Reply for restaurant 2", capture=captured)
+    # POST /chat serves only the designated demo restaurant (Receptionist
+    # Task 2): the operator switching the demo to restaurant 2 must still
+    # never let a restaurant-1 token resume or leak into it.
+    monkeypatch.setattr(config, "DEMO_CHAT_RESTAURANT_ID", second_restaurant)
     second = client.post(
         "/chat",
         json={

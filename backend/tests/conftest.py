@@ -52,6 +52,11 @@ os.environ.setdefault(
     "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5500,http://127.0.0.1:5500,"
     "http://localhost:8000,http://127.0.0.1:8000,null,https://frontend.test",
 )
+# Receptionist Task 2: the public demo chat (POST /chat) serves only the
+# explicitly designated demo restaurant. The test database seeds
+# restaurant 1 as that demo restaurant; tests that need /chat for another
+# restaurant designate it explicitly (monkeypatch config.DEMO_CHAT_RESTAURANT_ID).
+os.environ.setdefault("DEMO_CHAT_RESTAURANT_ID", "1")
 os.environ["BACKGROUND_JOBS_ENABLED"] = "false"
 
 _db_fd, _db_path = tempfile.mkstemp(suffix=".db")

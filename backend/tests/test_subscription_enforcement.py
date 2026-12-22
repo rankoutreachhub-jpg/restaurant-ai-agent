@@ -31,7 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import models
+from app import config, models
 from app import llm as llm_module
 from app import whatsapp_client
 from app.whatsapp_processing import process_incoming_message
@@ -48,6 +48,13 @@ def _stub_plain_reply(monkeypatch, text="Hiya!"):
         return _fake_response(text)
 
     monkeypatch.setattr(llm_module.client.models, "generate_content", fake_generate_content)
+
+
+def _designate_demo_chat(monkeypatch, restaurant_id):
+    """POST /chat serves only the configured demo restaurant (Receptionist
+    Task 2); these quota/status tests drive it for a test restaurant, so
+    they designate that restaurant explicitly."""
+    monkeypatch.setattr(config, "DEMO_CHAT_RESTAURANT_ID", restaurant_id)
 
 
 def _set_plan(client, admin_headers, restaurant_id, plan_code=None, status=None):
@@ -118,6 +125,7 @@ def _create_admin_user(client, admin_headers, restaurant_ids, label="quota test 
 def test_new_conversation_allowed_up_to_the_plan_limit_then_blocked(
     client, monkeypatch, admin_headers, second_restaurant, db, plan_code, limit
 ):
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, plan_code=plan_code)
     _stub_plain_reply(monkeypatch)
     _bulk_insert_conversations(db, second_restaurant, limit - 1)
@@ -145,6 +153,7 @@ def test_blocked_new_conversation_leaves_no_orphaned_conversation_row(
     behind — see subscription_enforcement.check_conversation_quota's
     docstring on why it rolls back the pending flush before recording
     the block."""
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, plan_code="starter")
     _stub_plain_reply(monkeypatch)
     _bulk_insert_conversations(db, second_restaurant, 300)
@@ -166,6 +175,7 @@ def test_blocked_new_conversation_leaves_no_orphaned_conversation_row(
 def test_resumed_conversation_continues_after_quota_reached(
     client, monkeypatch, admin_headers, second_restaurant, db
 ):
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, plan_code="starter")
     _stub_plain_reply(monkeypatch)
 
@@ -209,6 +219,7 @@ def test_widget_chat_enforces_the_same_conversation_quota(
 def test_conversation_quota_ignores_conversations_from_a_previous_month(
     client, monkeypatch, admin_headers, second_restaurant, db
 ):
+    _designate_demo_chat(monkeypatch, second_restaurant)
     now = datetime.utcnow()
     this_month_start = datetime(now.year, now.month, 1)
     last_month_moment = this_month_start - timedelta(days=1)
@@ -229,6 +240,7 @@ def test_conversation_quota_ignores_conversations_from_a_previous_month(
 def test_conversation_quota_block_writes_a_subscription_event(
     client, monkeypatch, admin_headers, second_restaurant, db
 ):
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, plan_code="starter")
     _stub_plain_reply(monkeypatch)
     _bulk_insert_conversations(db, second_restaurant, 300)
@@ -249,6 +261,7 @@ def test_conversation_quota_block_writes_a_subscription_event(
 def test_chat_allowed_for_active_and_trialing(
     client, monkeypatch, admin_headers, second_restaurant, allowed_status
 ):
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, status=allowed_status)
     _stub_plain_reply(monkeypatch)
     response = client.post("/chat", json={"message": "hi", "restaurant_id": second_restaurant})
@@ -259,6 +272,7 @@ def test_chat_allowed_for_active_and_trialing(
 def test_chat_blocked_for_past_due_and_canceled(
     client, monkeypatch, admin_headers, second_restaurant, blocked_status
 ):
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, status=blocked_status)
     _stub_plain_reply(monkeypatch)
     response = client.post("/chat", json={"message": "hi", "restaurant_id": second_restaurant})
@@ -298,6 +312,7 @@ def test_status_block_writes_no_subscription_event(
     subscription-status block itself is deliberately not one of them —
     the one event recorded here is from the PATCH's own plan/status-change
     trigger, not from the later blocked /chat attempt."""
+    _designate_demo_chat(monkeypatch, second_restaurant)
     _set_plan(client, admin_headers, second_restaurant, status="canceled")
     _stub_plain_reply(monkeypatch)
     response = client.post("/chat", json={"message": "hi", "restaurant_id": second_restaurant})

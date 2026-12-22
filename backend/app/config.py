@@ -393,6 +393,26 @@ BACKGROUND_JOBS_ENABLED = os.getenv("BACKGROUND_JOBS_ENABLED", "true").strip().l
 # add it. Optional — leave unset until it's actually needed.
 WIDGET_PREVIEW_ORIGIN = os.getenv("WIDGET_PREVIEW_ORIGIN", "").strip()
 
+# The ONE restaurant the public demo chat (POST /chat, used by
+# frontend/demo.html) may serve. Unset (the default): /chat is disabled
+# and answers 404. There is deliberately no default id — the operator must
+# name the demo restaurant explicitly, so a deployment can never expose a
+# real customer's assistant, bookings, quota or branded emails through this
+# unauthenticated endpoint. Real restaurants use their widget
+# (/widget/{key}/chat) or WhatsApp instead.
+def _parse_demo_chat_restaurant_id(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return None, None
+    if not re.fullmatch(r"[0-9]{1,18}", raw) or int(raw) < 1:  # ASCII digits only
+        return None, "DEMO_CHAT_RESTAURANT_ID must be a positive integer restaurant id (or unset to disable /chat)."
+    return int(raw), None
+
+
+DEMO_CHAT_RESTAURANT_ID, DEMO_CHAT_CONFIG_PROBLEM = _parse_demo_chat_restaurant_id(
+    os.getenv("DEMO_CHAT_RESTAURANT_ID")
+)
+
 # --- Booking confirmation email (Production Readiness: notifications) ---
 # All optional — like the WhatsApp block above, this is opt-in: leaving
 # RESEND_API_KEY/EMAIL_FROM unset simply means no confirmation email is
@@ -561,6 +581,8 @@ def validate_config():
     # sandbox must stop the server, never run against the wrong prices.
     problems.extend(PADDLE_CONFIG_PROBLEMS)
     problems.extend(frontend_base_url_problems(FRONTEND_BASE_URL, CREDENTIALED_ORIGINS, PADDLE_ENVIRONMENT))
+    if DEMO_CHAT_CONFIG_PROBLEM:
+        problems.append(DEMO_CHAT_CONFIG_PROBLEM)
     if PADDLE_ENVIRONMENT == "sandbox" and not PADDLE_CONFIG_PROBLEMS:
         print("NOTE: PADDLE_ENVIRONMENT=sandbox — Paddle test payments only (staging).")
 

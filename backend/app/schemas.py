@@ -46,9 +46,12 @@ class ChatRequest(BaseModel):
                      "Capped so a client can't force unbounded, costly "
                      "context into every Gemini call.",
     )
-    restaurant_id: int = Field(
-        default=1,
-        description="Which restaurant this chat belongs to"
+    restaurant_id: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional. The demo chat only ever serves the server-configured "
+                    "demo restaurant (DEMO_CHAT_RESTAURANT_ID); naming any other "
+                    "restaurant is answered with 404, exactly like a disabled demo.",
     )
     conversation_token: Optional[str] = Field(
         default=None,

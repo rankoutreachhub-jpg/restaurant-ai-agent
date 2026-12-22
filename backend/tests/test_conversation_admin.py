@@ -6,6 +6,8 @@ get_current_admin + require_restaurant_access, reused verbatim.
 
 from types import SimpleNamespace
 
+from app import config as app_config
+
 
 def _stub_reply(monkeypatch, text="Hello!"):
     from app import llm
@@ -21,6 +23,9 @@ def _stub_reply(monkeypatch, text="Hello!"):
 
 
 def _create_conversation(client, monkeypatch, message="hi", restaurant_id=1):
+    # POST /chat serves only the designated demo restaurant (Receptionist
+    # Task 2): designate the restaurant this conversation is for.
+    monkeypatch.setattr(app_config, "DEMO_CHAT_RESTAURANT_ID", restaurant_id)
     _stub_reply(monkeypatch, f"reply to: {message}")
     response = client.post(
         "/chat", json={"message": message, "history": [], "restaurant_id": restaurant_id}
