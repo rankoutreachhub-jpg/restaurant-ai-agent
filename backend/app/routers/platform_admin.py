@@ -36,7 +36,7 @@ from ..admin_keys import generate_key
 from ..audit import record_audit_event
 from ..auth import AdminIdentity, get_current_admin, require_platform_access
 from ..database import get_db
-from ..onboarding_status import compute_restaurant_onboarding_status
+from ..onboarding_status import compute_onboarding_statuses, compute_restaurant_onboarding_status
 
 from ..paddle_webhooks import event_payload, reconcile_unassociated_event, restaurant_indicated_by_event
 from ..rate_limit import admin_rate_limiter
@@ -222,7 +222,9 @@ def list_restaurants(db: Session = Depends(get_db)):
 )
 def list_restaurants_onboarding_status(db: Session = Depends(get_db)):
     restaurants = db.query(models.Restaurant).order_by(models.Restaurant.id).all()
-    return [compute_restaurant_onboarding_status(db, r) for r in restaurants]
+    # One batched load for every restaurant (Receptionist Task 16): a fixed
+    # number of queries instead of ~7 per restaurant.
+    return compute_onboarding_statuses(db, restaurants, all_restaurants=True)
 
 
 @router.get(

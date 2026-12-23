@@ -82,14 +82,19 @@ def create_subscription_for_restaurant(
     return subscription
 
 
+def current_period_start() -> datetime:
+    """Start (naive UTC) of the current usage period: this calendar month."""
+    now = datetime.utcnow()
+    return datetime(now.year, now.month, 1)
+
+
 def current_period_conversation_count(db: Session, restaurant_id: int) -> int:
     """
     AI conversations started this calendar month — the only usage
     dimension Phase 2 surfaces. Reuses the existing Conversation table
     directly; no new live usage-counter table.
     """
-    now = datetime.utcnow()
-    period_start = datetime(now.year, now.month, 1)
+    period_start = current_period_start()
     return (
         db.query(models.Conversation)
         .filter(
