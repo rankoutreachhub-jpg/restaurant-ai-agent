@@ -8,12 +8,12 @@ import re
 from datetime import date as date_type, datetime, time as time_type
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, BeforeValidator, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, EmailStr, Field, computed_field, field_validator, model_validator
 from typing import Annotated, List, Literal, Optional
 
 from . import restaurant_time
 from .plans import PlanCode
-from .roles import RestaurantRole
+from .roles import ROLE_PERMISSIONS, RestaurantRole
 from .subscriptions import SubscriptionStatus
 
 
@@ -278,6 +278,14 @@ class RestaurantAccessOut(BaseModel):
     restaurant_id: int
     role: str
 
+    # Receptionist Task 17: what this role may do here, derived from the role
+    # by app/roles.py wherever a grant is returned (login, /admin/me, admin
+    # users), so the dashboard shows exactly the controls the API allows.
+    @computed_field
+    @property
+    def permissions(self) -> List[str]:
+        return sorted(ROLE_PERMISSIONS.get(self.role, ()))
+
 
 class RestaurantAccessGrant(BaseModel):
     role: RestaurantRole
@@ -318,6 +326,9 @@ class AdminMeOut(BaseModel):
     # Phase 1 additions (additive; existing clients ignore them).
     restaurant_access: List[RestaurantAccessOut] = []
     platform_role: Optional[str] = None
+    # Platform support: the read-only permissions it holds on every
+    # restaurant. None for superadmin (everything) and restaurant users.
+    platform_permissions: Optional[List[str]] = None
     auth_method: Optional[str] = None
     email: Optional[str] = None
 

@@ -248,3 +248,50 @@ def test_rotation_still_works_from_the_dashboard(
         f"/admin/restaurant/{second_restaurant}", headers={"X-Admin-API-Key": new_key}
     )
     assert new_key_response.status_code == 200
+
+
+def test_grant_and_revoke_use_one_shared_restaurant_list(
+    client, admin_headers, second_restaurant, api_server, admin_page_server, page
+):
+    """Receptionist Task 17: each admin-user row picks a restaurant from ONE
+    shared list (it used to render its own <select> of every restaurant:
+    users x restaurants elements, seconds to render at scale)."""
+    _sign_in(page, admin_page_server, admin_headers["X-Admin-API-Key"])
+    _open_platform_tab(page)
+    _create_admin_user_via_ui(page, "Grant via shared list", second_restaurant)
+    users = client.get("/admin/platform/admin-users", headers=admin_headers).json()
+    user = next(u for u in users if u["label"] == "Grant via shared list")
+    restaurants = client.get("/admin/platform/restaurants", headers=admin_headers).json()
+    rows = page.locator("#panel-platform tbody tr").count()
+    options = page.evaluate("document.querySelectorAll('#panel-platform option').length")
+    assert page.evaluate("document.querySelectorAll('#platform-restaurant-choices option').length") == len(restaurants)
+    assert options <= 3 * len(restaurants) + 10 * rows          # linear, not users x restaurants
+    # Deterministic at any size: no row carries its own copy of the list.
+    assert page.evaluate("[...document.querySelectorAll('[id^=\"grant-select-\"]')].every(el => "
+                         "el.tagName === 'INPUT' && el.getAttribute('list') === 'platform-restaurant-choices' "
+                         "&& el.querySelectorAll('option').length === 0)")
+
+    target = next(r for r in restaurants if r["id"] != second_restaurant)
+    field = page.locator(f"#grant-select-{user['id']}")
+    field.fill(f"{target['name']} (#{target['id']})")
+    page.locator(f"#grant-select-{user['id']} ~ button", has_text="Grant").click()
+    page.wait_for_function(
+        "([uid, rid]) => [...document.querySelectorAll('#panel-platform tbody tr')].some(tr => "
+        "tr.cells[0] && tr.cells[0].textContent.trim() === String(uid) && tr.cells[3].textContent.split(',')"
+        ".map(s => s.trim()).includes(String(rid)))", arg=[user["id"], target["id"]], timeout=5000)
+    granted = client.get(f"/admin/platform/admin-users/{user['id']}", headers=admin_headers).json()
+    assert target["id"] in granted["restaurant_ids"]
+
+    page.locator(f"#grant-select-{user['id']}").fill(f"#{target['id']}")
+    page.locator(f"#grant-select-{user['id']} ~ button", has_text="Revoke").click()
+    page.wait_for_function(
+        "([uid, rid]) => [...document.querySelectorAll('#panel-platform tbody tr')].some(tr => "
+        "tr.cells[0] && tr.cells[0].textContent.trim() === String(uid) && !tr.cells[3].textContent.split(',')"
+        ".map(s => s.trim()).includes(String(rid)))", arg=[user["id"], target["id"]], timeout=5000)
+    revoked = client.get(f"/admin/platform/admin-users/{user['id']}", headers=admin_headers).json()
+    assert target["id"] not in revoked["restaurant_ids"]
+
+    page.locator(f"#grant-select-{user['id']}").fill("")
+    page.locator(f"#grant-select-{user['id']} ~ button", has_text="Grant").click()
+    page.wait_for_function("() => document.body.textContent.includes('Choose a restaurant from the list')",
+                           timeout=5000)

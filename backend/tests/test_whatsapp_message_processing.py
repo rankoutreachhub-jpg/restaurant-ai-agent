@@ -133,7 +133,10 @@ def test_duplicate_full_webhook_post_does_not_double_process(client, monkeypatch
     assert call_count["n"] == 1
 
 
-def test_gemini_failure_does_not_send_or_persist(client, monkeypatch, db, whatsapp_number):
+def test_gemini_failure_sends_a_try_again_message_and_persists_nothing(client, monkeypatch, db, whatsapp_number):
+    """Receptionist Task 17: nothing was saved, so the customer gets a short
+    "please try again" (no claim of anything) instead of silence; the turn
+    is still not persisted."""
     phone_number_id = whatsapp_number(1)
 
     def fake_generate_content(model, contents, config):
@@ -145,7 +148,7 @@ def test_gemini_failure_does_not_send_or_persist(client, monkeypatch, db, whatsa
     process_incoming_message(phone_number_id, _text_message("wamid.gemini.fail", "447911100004", "hi"))
 
     db.expire_all()
-    assert sent == []
+    assert len(sent) == 1 and "couldn't reply just now" in sent[0][2] and "try again" in sent[0][2]
     assert _messages_for(db, "wamid.gemini.fail") == []
 
 

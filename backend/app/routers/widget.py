@@ -26,7 +26,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
-from .. import booking_policy, conversations, knowledge, llm, models, schemas
+from .. import booking_policy, conversations, knowledge, llm, models, schemas, turn_recovery
 from ..booking_management import make_manage_tool_handler, send_booking_change_notifications
 from ..booking_notifications import send_confirmation_email_task
 from .. import orders as order_service
@@ -152,28 +152,43 @@ def widget_chat(
             else None
         )
 
-        reply = llm.generate_reply(
-            user_message=request.message,
-            history=history,
-            restaurant_context=restaurant_context,
-            book_tool_handler=book_tool_handler,
-            manage_tool_handler=manage_tool_handler,
-            # Receptionist Task 12: collection orders, opt-in per restaurant.
-            order_tool_handler=(
-                order_service.make_order_tool_handler(db, restaurant, conversation, "widget", tool_call_flag,
-                                                      created_order_ids)
-                if order_service.ordering_enabled(db, restaurant.id)
-                else None
-            ),
-            # Receptionist Task 4: staff handoff — committed with the turn
-            # by persist_turn() below, like routers/chat.py.
-            handoff_tool_handler=make_handoff_tool_handler(
-                db, restaurant, conversation, tool_call_flag, handoff_notify_ids,
-                customer_message=request.message, support_case_ids=support_case_ids,
-            ),
-            # Receptionist Task 13: customers check their support request.
-            support_lookup_handler=support.make_support_lookup_handler(db, restaurant, conversation),
-        )
+        try:
+            reply = llm.generate_reply(
+                user_message=request.message,
+                history=history,
+                restaurant_context=restaurant_context,
+                book_tool_handler=book_tool_handler,
+                manage_tool_handler=manage_tool_handler,
+                # Receptionist Task 12: collection orders, opt-in per restaurant.
+                order_tool_handler=(
+                    order_service.make_order_tool_handler(db, restaurant, conversation, "widget", tool_call_flag,
+                                                          created_order_ids)
+                    if order_service.ordering_enabled(db, restaurant.id)
+                    else None
+                ),
+                # Receptionist Task 4: staff handoff — committed with the turn
+                # by persist_turn() below, like routers/chat.py.
+                handoff_tool_handler=make_handoff_tool_handler(
+                    db, restaurant, conversation, tool_call_flag, handoff_notify_ids,
+                    customer_message=request.message, support_case_ids=support_case_ids,
+                ),
+                # Receptionist Task 13: customers check their support request.
+                support_lookup_handler=support.make_support_lookup_handler(db, restaurant, conversation),
+            )
+        except Exception:
+            # Receptionist Task 17: if this turn already SAVED a booking, change or
+            # order before the AI failed, tell the customer exactly what was saved
+            # and carry on (turn saved, notifications sent) instead of a false
+            # "something went wrong". Nothing saved: the original error stands.
+            reply = turn_recovery.recovery_reply(db, restaurant.id, confirmed_booking_ids,
+                                                 change_event_ids, created_order_ids)
+            if reply is None:
+                raise
+            logger.warning("AI reply failed after an action was saved; sent a recovery reply "
+                           "(restaurant_id=%s channel=widget)", restaurant.id)
+            handoff_notify_ids.clear()      # an unsaved handoff was rolled back
+            support_case_ids.clear()
+            tool_call_flag.append(True)
 
         # Only reached once a reply genuinely exists — see
         # routers/chat.py's identical comment for why a turn that failed
@@ -210,6 +225,8 @@ def widget_chat(
             event_id = order_service.received_event_id(db, order_id)
             if event_id:
                 background_tasks.add_task(order_service.notify_customer_task, event_id)
+            # Receptionist Task 17: staff are told about every new order.
+            background_tasks.add_task(order_service.send_staff_order_notification_task, order_id)
 
         return schemas.ChatResponse(reply=reply)
 

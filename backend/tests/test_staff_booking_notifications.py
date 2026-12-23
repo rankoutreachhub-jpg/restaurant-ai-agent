@@ -275,14 +275,17 @@ def test_conversation_without_a_booking_notifies_nobody(client, monkeypatch, adm
     assert outbox == []
 
 
-def test_reply_failure_schedules_no_notifications(client, monkeypatch, admin_headers, second_restaurant, db, outbox):
-    """Same as the customer confirmation: an errored turn (500) schedules
-    nothing; the committed booking itself is kept."""
-    _staff(second_restaurant, "owner")
+def test_reply_failure_after_a_saved_booking_still_notifies_staff(client, monkeypatch, admin_headers,
+                                                                  second_restaurant, db, outbox):
+    """Receptionist Task 17: the booking stands, so staff are told about it on
+    the website channels too -- as WhatsApp already did (Task 9) -- and the
+    customer gets a truthful reply and their confirmation."""
+    owner = _staff(second_restaurant, "owner")
     FakeGemini(monkeypatch, _args(customer="Errored Turn"), fail_second=True)
-    assert _book_via_widget(client, _widget_key(client, admin_headers, second_restaurant)).status_code == 500
+    response = _book_via_widget(client, _widget_key(client, admin_headers, second_restaurant))
+    assert response.status_code == 200 and "Your table is booked" in response.json()["reply"]
     assert _booking(db, second_restaurant, "Errored Turn") is not None
-    assert outbox == []
+    assert [e["to"] for e in outbox.staff()] == [owner]
 
 
 def test_task_skips_missing_and_cancelled_bookings(db, second_restaurant, outbox):

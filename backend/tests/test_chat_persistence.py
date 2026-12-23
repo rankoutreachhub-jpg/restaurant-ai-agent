@@ -237,8 +237,12 @@ def test_plain_chat_does_not_set_triggered_tool_call(client, monkeypatch, db):
     assert assistant_message.triggered_tool_call is False
 
 
-def test_booking_succeeds_but_final_reply_failure_does_not_persist_the_turn(client, monkeypatch, db):
+def test_booking_succeeds_but_final_reply_failure_persists_a_truthful_turn(client, monkeypatch, db):
     """
+    Receptionist Task 17 changed this rule: the booking was saved, so the
+    customer is now told so (app/turn_recovery.py) and that reply is what the
+    conversation records — never the failed AI text, never "something went
+    wrong". Original note, still true for the booking itself:
     Traced edge case: create_booking()'s commit happens inside the tool
     handler, BEFORE the second (wrap-up) Gemini call. If that second
     call then raises, the booking is already durably committed even
@@ -288,7 +292,8 @@ def test_booking_succeeds_but_final_reply_failure_does_not_persist_the_turn(clie
         json={"message": "Book me a table", "history": [], "restaurant_id": 1, "conversation_token": token},
     )
 
-    assert response.status_code == 500
+    assert response.status_code == 200
+    assert response.json()["reply"].startswith("Sorry, I had a problem finishing my reply, but this is saved:")
 
     # The booking is real and NOT rolled back — nothing in this stage
     # attempts to undo it.
@@ -299,16 +304,17 @@ def test_booking_succeeds_but_final_reply_failure_does_not_persist_the_turn(clie
     )
     assert booking.customer_name == "Edge Case Customer"
 
-    # But the failed turn was never persisted, and updated_at is untouched.
+    # The turn is saved with the reply the customer actually received.
     db.expire_all()
-    messages_after = (
-        db.query(models.Message).filter(models.Message.conversation_id == conversation_id).count()
-    )
-    assert messages_after == messages_before
+    saved = (db.query(models.Message).filter(models.Message.conversation_id == conversation_id)
+             .order_by(models.Message.id).all())
+    assert len(saved) == messages_before + 2
+    assert (saved[-2].role, saved[-2].content) == ("user", "Book me a table")
+    assert saved[-1].role == "assistant" and f"reference #{booking.id}" in saved[-1].content
     updated_at_after = (
         db.query(models.Conversation.updated_at).filter(models.Conversation.id == conversation_id).scalar()
     )
-    assert updated_at_after == updated_at_before
+    assert updated_at_after >= updated_at_before
 
 
 def test_new_conversation_gemini_failure_creates_no_orphaned_conversation(client, monkeypatch, db):

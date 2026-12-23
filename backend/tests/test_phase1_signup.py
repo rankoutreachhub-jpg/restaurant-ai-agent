@@ -318,7 +318,10 @@ def test_activation_creates_owner_login_and_session(https_client, db, fake):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["restaurant_id"] == restaurant_id
-    assert body["restaurant_access"] == [{"restaurant_id": restaurant_id, "role": "owner"}]
+    # Receptionist Task 17: each grant also lists its permissions (from app/roles.py).
+    from app.roles import ROLE_PERMISSIONS
+    assert body["restaurant_access"] == [{"restaurant_id": restaurant_id, "role": "owner",
+                                          "permissions": sorted(ROLE_PERMISSIONS["owner"])}]
     assert body["csrf_token"]
 
     db.expire_all()

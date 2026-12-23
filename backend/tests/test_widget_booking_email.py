@@ -224,9 +224,10 @@ def test_email_not_configured_keeps_the_booking(client, monkeypatch, admin_heade
     assert outbox == []
 
 
-def test_reply_failure_after_booking_schedules_no_email(client, monkeypatch, admin_headers, second_restaurant, db, outbox):
-    """Same as /chat: a turn that errors (500) schedules nothing; the
-    committed booking itself is kept."""
+def test_reply_failure_after_booking_still_sends_the_confirmation(client, monkeypatch, admin_headers, second_restaurant,
+                                                                   db, outbox):
+    """Receptionist Task 17: a turn that SAVED a booking before the AI failed now tells the customer
+    and sends the confirmation email exactly as on success (once)."""
     key = _widget_key(client, admin_headers, second_restaurant)
     day = _fresh_date()
     calls = {"n": 0}
@@ -238,9 +239,11 @@ def test_reply_failure_after_booking_schedules_no_email(client, monkeypatch, adm
         raise RuntimeError("simulated upstream failure")
 
     monkeypatch.setattr(llm_module.client.models, "generate_content", fake_generate_content)
-    assert _book(client, key).status_code == 500
-    assert len(_bookings(db, second_restaurant, day)) == 1
-    assert outbox == []
+    response = _book(client, key)
+    assert response.status_code == 200 and "Your table is booked" in response.json()["reply"]
+    [booking] = _bookings(db, second_restaurant, day)
+    confirmations = [e for e in outbox if e["to_email"] == booking.email]
+    assert len(confirmations) == 1
 
 
 # --- Duplicate processing ---

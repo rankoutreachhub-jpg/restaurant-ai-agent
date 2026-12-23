@@ -269,9 +269,14 @@ def test_a_saved_order_survives_a_failed_reply(client, monkeypatch, admin_header
     _menu(db, second_restaurant)
     key = _settings(client, admin_headers, second_restaurant)
     Gemini(monkeypatch, orders.PLACE_ORDER_TOOL, _order_args(), fail_second=True)
-    assert client.post(f"/widget/{key}/chat", json={"message": "order"}).status_code == 500
+    response = client.post(f"/widget/{key}/chat", json={"message": "order"})
     db.expire_all()
-    assert db.query(models.Order).filter_by(restaurant_id=second_restaurant).count() == 1
+    [order] = db.query(models.Order).filter_by(restaurant_id=second_restaurant).all()
+    # Receptionist Task 17: the customer is told the order was received (and no more).
+    assert response.status_code == 200
+    reply = response.json()["reply"]
+    assert f"Your order #{order.id} has been received" in reply and "not paid online" in reply
+    assert "accepted" not in reply.lower() and "ready" not in reply.lower()
 
 
 # --- Order status (customer side) ----------------------------------------------------------

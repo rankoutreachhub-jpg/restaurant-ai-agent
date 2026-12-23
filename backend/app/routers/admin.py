@@ -8,7 +8,7 @@ from ..database import get_db
 from .. import config, models, schemas
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
-from ..roles import BILLING_MANAGE, BILLING_VIEW, RESTAURANT_MANAGE, RESTAURANT_VIEW
+from ..roles import BILLING_MANAGE, BILLING_VIEW, READ_ONLY_PERMISSIONS, RESTAURANT_MANAGE, RESTAURANT_VIEW
 from ..paddle_checkout_tokens import issue_checkout_token
 from ..plans import PLAN_LIMITS
 from ..rate_limit import admin_rate_limiter
@@ -63,6 +63,7 @@ def get_current_admin_identity(
             for rid, role in current_admin.restaurant_roles
         ],
         platform_role=current_admin.platform_role,
+        platform_permissions=(sorted(READ_ONLY_PERMISSIONS) if current_admin.is_platform_support else None),
         auth_method=current_admin.auth_method,
         email=email,
     )

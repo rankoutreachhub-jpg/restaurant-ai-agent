@@ -42,6 +42,8 @@ in the same transaction):
     repeated status changes no-ops.
   - A line whose menu item has no recipe deducts nothing and is recorded
     as "stock use unknown" for that order; quantities are never guessed.
+  - A recipe ingredient that staff have made INACTIVE is skipped (it is no
+    longer tracked anywhere else either).
   - Cancelled straight after acceptance (accepted -> cancelled, nothing
     cooked yet): the usage is reversed automatically (reversal movements).
   - Cancelled while preparing or ready: the ingredients were used, so the
@@ -232,16 +234,19 @@ def create_item(db: Session, restaurant_id: int, data: dict, actor) -> Tuple[mod
     except IntegrityError:
         db.rollback()
         raise InventoryError("Another inventory item already uses that SKU.", 409)
-    alerts = []
     opening = data.get("opening_quantity")
     if opening not in (None, "", 0, "0"):
-        _, alerts = record_movement(db, restaurant_id, item.id, CORRECTION, opening, unit,
-                                    "Opening stock count", actor, expected_version=item.version, commit=False)
+        record_movement(db, restaurant_id, item.id, CORRECTION, opening, unit,
+                        "Opening stock count", actor, expected_version=item.version, commit=False)
     else:
-        alerts = _refresh_alert(db, item.id)
+        _refresh_alert(db, item.id)
+    # Receptionist Task 17: setting an item up is not a stock event -- the
+    # person creating it knows its level -- so no alert email is sent (a new
+    # item with nothing in stock used to email "OUT OF STOCK" at once). The
+    # level is still recorded, so the next alert needs a real restock first.
     db.commit()
     db.refresh(item)
-    return item, alerts
+    return item, []
 
 
 def update_item(db: Session, restaurant_id: int, item_id: int, data: dict, expected_version: int) -> models.InventoryItem:
@@ -618,7 +623,10 @@ def _deduct_for_order(db, order_id, actor_type, actor_admin_user_id) -> list:
     alerts = []
     for item_id, total in sorted(totals.items()):
         item = db.get(models.InventoryItem, item_id)
-        if item is None or item.restaurant_id != order.restaurant_id:
+        # Inactive items are no longer tracked (they are hidden from stock
+        # lists, alerts and menu availability), so they aren't deducted either
+        # (Receptionist Task 17 -- previously they were, invisibly).
+        if item is None or item.restaurant_id != order.restaurant_id or not item.is_active:
             continue
         balance = _apply_delta(db, item, -total, allow_negative=True)
         db.add(models.StockMovement(

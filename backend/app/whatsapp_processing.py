@@ -45,7 +45,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from . import booking_policy, conversations, knowledge, llm, models, whatsapp_client
+from . import booking_policy, conversations, knowledge, llm, models, turn_recovery, whatsapp_client
 from .booking_tool import make_booking_tool_handler
 from . import orders as order_service
 from .booking_management import make_manage_tool_handler, send_booking_change_notifications
@@ -254,13 +254,27 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
         except Exception:
             # A booking tool call may already have committed inside
             # generate_reply() before a later failure — see this
-            # module's docstring for why that is not rolled back, and
-            # why the turn below is still never persisted.
+            # module's docstring for why that is not rolled back.
             logger.exception(
                 "WhatsApp: Gemini reply generation failed (restaurant_id=%s)",
                 restaurant.id,
             )
-            return
+            # Receptionist Task 17: tell the customer exactly what this turn
+            # saved (booking / change / order) and carry on as a normal turn;
+            # if nothing was saved, a short "please try again" instead of
+            # silence, and the turn is not persisted (unchanged).
+            reply = turn_recovery.recovery_reply(db, restaurant.id, confirmed_booking_ids,
+                                                 change_event_ids, created_order_ids)
+            if reply is None:
+                try:
+                    whatsapp_client.send_text_message(phone_number_id, customer_phone,
+                                                      turn_recovery.try_again_message(restaurant))
+                except whatsapp_client.WhatsAppSendError:
+                    logger.warning("WhatsApp: 'try again' message failed too (restaurant_id=%s)", restaurant.id)
+                return
+            handoff_notify_ids.clear()      # an unsaved handoff was rolled back
+            support_case_ids.clear()
+            tool_call_flag.append(True)
 
         try:
             whatsapp_client.send_text_message(phone_number_id, customer_phone, reply)
@@ -297,3 +311,7 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
         # failed afterwards (it still stands); de-duplicated, never raises.
         for change_event_id in dict.fromkeys(change_event_ids):
             send_booking_change_notifications(change_event_id)
+        # Receptionist Task 17: staff are told about every new order this
+        # message saved (even if the reply failed); de-duplicated, never raises.
+        for order_id in dict.fromkeys(created_order_ids):
+            order_service.send_staff_order_notification_task(order_id)

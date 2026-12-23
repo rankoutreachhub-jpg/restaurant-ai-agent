@@ -178,7 +178,10 @@ def test_unknown_permission_and_role_are_denied():
 def test_existing_grants_default_to_owner_so_existing_admins_keep_full_access(db, tenant_a, client, admin_headers):
     created = client.post("/admin/platform/admin-users", json={
         "label": "legacy", "restaurant_ids": [tenant_a]}, headers=admin_headers).json()
-    assert created["restaurant_access"] == [{"restaurant_id": tenant_a, "role": "owner"}]
+    # Receptionist Task 17: each grant also lists its permissions (from app/roles.py).
+    from app.roles import ROLE_PERMISSIONS
+    assert created["restaurant_access"] == [{"restaurant_id": tenant_a, "role": "owner",
+                                             "permissions": sorted(ROLE_PERMISSIONS["owner"])}]
 
 
 # --- Privilege escalation ---

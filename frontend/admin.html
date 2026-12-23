@@ -821,7 +821,10 @@ function loadActiveTab() {
   const active = document.querySelector("#tabs button.active");
   if (!active) return;
   showGlobalError("");
-  TAB_LOADERS[active.dataset.tab]();
+  const tab = active.dataset.tab;
+  // Receptionist Task 17: once the tab has rendered, lock its controls for
+  // roles that may view but not change it (applyTabPermissions).
+  Promise.resolve(TAB_LOADERS[tab]()).then(() => applyTabPermissions(tab)).catch(() => {});
 }
 
 document.querySelectorAll("#tabs button").forEach(btn => {
@@ -956,10 +959,10 @@ async function loadHoursTab() {
     }
     return `<tr>
       <td>${day}</td>
-      <td><input type="checkbox" data-day="${day}" class="closed-toggle" ${h.is_closed ? "checked" : ""}></td>
-      <td><input type="time" data-day="${day}" class="open-time" value="${h.open_time || ""}" ${h.is_closed ? "disabled" : ""}></td>
-      <td><input type="time" data-day="${day}" class="close-time" value="${h.close_time || ""}" ${h.is_closed ? "disabled" : ""}></td>
-      <td><button onclick="saveOpeningDay('${day}')">Save</button></td>
+      <td><input type="checkbox" data-day="${day}" class="closed-toggle" aria-label="${day}: closed all day" ${h.is_closed ? "checked" : ""}></td>
+      <td><input type="time" data-day="${day}" class="open-time" aria-label="${day}: opening time" value="${h.open_time || ""}" ${h.is_closed ? "disabled" : ""}></td>
+      <td><input type="time" data-day="${day}" class="close-time" aria-label="${day}: closing time" value="${h.close_time || ""}" ${h.is_closed ? "disabled" : ""}></td>
+      <td><button onclick="saveOpeningDay('${day}')" aria-label="Save ${day}">Save</button></td>
     </tr>`;
   }).join("");
 
@@ -1238,7 +1241,6 @@ async function viewConversation(conversationId) {
 // platform support). The server stays the authority: a 403 is shown, not
 // assumed away.
 
-const HANDOFF_MANAGER_ROLES = ["owner", "manager", "front_desk"];
 const HANDOFF_REASON_LABELS = {
   complaint: "Complaint",
   allergy_or_safety: "Allergy, health or safety",
@@ -1256,13 +1258,40 @@ const HANDOFF_EMAIL_LABELS = {
 };
 const HANDOFF_CHANNEL_LABELS = { web: "Website chat", widget: "Website widget", whatsapp: "WhatsApp" };
 
-function canManageHandoffs(restaurantId) {
+// Receptionist Task 17: the dashboard asks the SERVER what this person may do
+// (/admin/me lists each grant's permissions, from app/roles.py) instead of
+// keeping its own copies of the role lists, so the controls shown always
+// match what the API allows. The API still checks every request.
+function hasPermission(restaurantId, permission) {
   if (!identity) return false;
   if (identity.is_superadmin) return true;
-  if (identity.platform_role) return false;   // platform support is read-only
+  if (identity.platform_role) return (identity.platform_permissions || []).includes(permission);
   const grant = (identity.restaurant_access || []).find(a => Number(a.restaurant_id) === Number(restaurantId));
-  return Boolean(grant && HANDOFF_MANAGER_ROLES.includes(grant.role));
+  return Boolean(grant && (grant.permissions || []).includes(permission));
 }
+
+// Tabs whose every control changes data: what each needs, and what the
+// read-only notice calls it. Controls marked data-readonly-ok stay usable.
+const TAB_WRITE_PERMISSIONS = {
+  restaurant: ["restaurant.manage", "the restaurant profile"], menu: ["restaurant.manage", "the menu"],
+  hours: ["restaurant.manage", "opening hours"], faqs: ["restaurant.manage", "FAQs"],
+  widget: ["restaurant.manage", "the widget settings"], bookings: ["bookings.manage", "bookings"],
+  subscription: ["billing.manage", "the subscription"],
+};
+
+function applyTabPermissions(tab) {
+  const rule = TAB_WRITE_PERMISSIONS[tab];
+  const panel = document.getElementById(`panel-${tab}`);
+  if (!rule || !panel || !currentRestaurantId || hasPermission(currentRestaurantId, rule[0])) return;
+  panel.querySelectorAll("button, input, select, textarea").forEach(el => {
+    if (!el.closest("[data-readonly-ok]") && !el.hasAttribute("data-readonly-ok")) el.disabled = true;
+  });
+  if (!panel.querySelector(".readonly-banner")) {
+    panel.insertAdjacentHTML("afterbegin", `<div class="notice-banner readonly-banner" id="readonly-${tab}">Your role at this restaurant can view ${escapeHtml(rule[1])} but can't change it.</div>`);
+  }
+}
+
+function canManageHandoffs(restaurantId) { return hasPermission(restaurantId, "conversations.manage"); }
 
 // API timestamps are naive UTC ("2026-12-22T10:00:00"): read them as UTC.
 function formatUtcTimestamp(value) {
@@ -1422,7 +1451,6 @@ async function resolveHandoff(restaurantId, conversationId, button) {
 // kitchen staff, waiter); the server stays the authority (403/409 shown).
 // The board reloads every 20 s while the Orders tab is open.
 
-const ORDER_MANAGER_ROLES = ["owner", "manager", "front_desk", "kitchen_staff", "waiter"];
 const ORDER_STATUS_LABELS = {
   new: "New", accepted: "Accepted", preparing: "Preparing", ready: "Ready",
   completed: "Completed", cancelled: "Cancelled",
@@ -1441,13 +1469,7 @@ const ORDER_CHANNEL_LABELS = { web: "Website chat", widget: "Website widget", wh
 const ORDERS_REFRESH_MS = 20000;
 let ordersRefreshTimer = null;
 
-function canManageOrders(restaurantId) {
-  if (!identity) return false;
-  if (identity.is_superadmin) return true;
-  if (identity.platform_role) return false;   // platform support is read-only
-  const grant = (identity.restaurant_access || []).find(a => Number(a.restaurant_id) === Number(restaurantId));
-  return Boolean(grant && ORDER_MANAGER_ROLES.includes(grant.role));
-}
+function canManageOrders(restaurantId) { return hasPermission(restaurantId, "orders.manage"); }
 
 function updateOrdersCount(count) {
   const badge = document.getElementById("orders-count");
@@ -1615,7 +1637,6 @@ async function changeOrderStatus(restaurantId, orderId, fromStatus, toStatus, bu
 // front desk); the server stays the authority (403/409 shown). Every change
 // sends the case version the member of staff saw; a conflict reloads it.
 
-const SUPPORT_MANAGER_ROLES = ["owner", "manager", "front_desk"];
 const SUPPORT_STATUS_LABELS = {
   new: "New", open: "Open", in_progress: "In progress", waiting_for_customer: "Waiting for customer",
   resolved: "Resolved", closed: "Closed",
@@ -1640,13 +1661,7 @@ const SUPPORT_DELIVERY_LABELS = {
 const SUPPORT_PRIORITIES = ["urgent", "high", "normal", "low"];
 let supportState = null;     // { restaurantId, group, q, priority, assigned, category, selectedId, staff }
 
-function canManageSupport(restaurantId) {
-  if (!identity) return false;
-  if (identity.is_superadmin) return true;
-  if (identity.platform_role) return false;   // platform support is read-only
-  const grant = (identity.restaurant_access || []).find(a => Number(a.restaurant_id) === Number(restaurantId));
-  return Boolean(grant && SUPPORT_MANAGER_ROLES.includes(grant.role));
-}
+function canManageSupport(restaurantId) { return hasPermission(restaurantId, "support.manage"); }
 
 function updateSupportCount(count) {
   const badge = document.getElementById("support-count");
@@ -2749,11 +2764,11 @@ function renderWidgetPanel(panel, config) {
       <h2>Embed code</h2>
       <p class="muted">Paste this snippet into your restaurant's website to add the chat widget. The key in it is public — safe to paste anywhere on your own site.</p>
       <pre class="embed-snippet">${escapeHtml(embedSnippet)}</pre>
-      <button id="copy-embed-btn" type="button">Copy</button>
+      <button id="copy-embed-btn" type="button" data-readonly-ok>Copy</button>
       <span class="copy-feedback" id="copy-feedback"></span>
 
       <h2 style="margin-top: 20px;">Preview</h2>
-      <button id="show-preview-btn" type="button">Show preview</button>
+      <button id="show-preview-btn" type="button" data-readonly-ok>Show preview</button>
       <div class="preview-status" id="widget-preview-status" role="status"></div>
       <div id="widget-preview-host"></div>
     </div>`;
@@ -3110,13 +3125,18 @@ async function loadPlatformTab() {
         <button onclick="rotateAdminUserKey(${u.id})">Rotate key</button>
       </td>
       <td>
-        <select id="grant-select-${u.id}">
-          ${allRestaurants.map(r => `<option value="${r.id}">${escapeHtml(r.name)} (#${r.id})</option>`).join("")}
-        </select>
+        <input id="grant-select-${u.id}" list="platform-restaurant-choices" placeholder="Restaurant name or #id"
+               aria-label="Restaurant to grant or revoke for ${escapeHtml(u.label)}" autocomplete="off">
         <button onclick="grantAccess(${u.id})">Grant</button>
         <button onclick="revokeAccess(${u.id})">Revoke</button>
       </td>
     </tr>`).join("");
+  // Receptionist Task 17: ONE shared list of restaurants for every row's
+  // grant/revoke field. Each row used to carry its own <select> of every
+  // restaurant -- users x restaurants elements (~210,000 at 300 users and
+  // 700 restaurants), which made this tab take seconds to render.
+  const restaurantChoices = `<datalist id="platform-restaurant-choices">${allRestaurants.map(r =>
+    `<option value="${escapeHtml(r.name)} (#${r.id})"></option>`).join("")}</datalist>`;
 
   panel.innerHTML = `
     <div id="key-reveal-slot"></div>
@@ -3146,6 +3166,7 @@ async function loadPlatformTab() {
         <thead><tr><th>#</th><th>Label</th><th>Status</th><th>Restaurant(s)</th><th>Actions</th><th>Access</th></tr></thead>
         <tbody>${adminUserRows || "<tr><td colspan='6' class='muted'>No admin users yet.</td></tr>"}</tbody>
       </table></div>
+      ${restaurantChoices}
       <h2>Create admin user</h2>
       <form id="create-admin-user-form">
         <div class="form-row"><input name="label" placeholder="Label (e.g. restaurant name)" aria-label="Label" required></div>
@@ -3260,15 +3281,24 @@ async function rotateAdminUserKey(id) {
   showKeyReveal(body.api_key, `Key rotated for "${body.label}"`);
 }
 
+// "Name (#12)" (picked from the shared list), "#12" or "12" -> 12; else null.
+function chosenRestaurantId(adminUserId) {
+  const value = String(document.getElementById(`grant-select-${adminUserId}`).value || "").trim();
+  const match = value.match(/#?(\d+)\)?\s*$/);
+  return match ? Number(match[1]) : null;
+}
+
 async function grantAccess(adminUserId) {
-  const restaurantId = document.getElementById(`grant-select-${adminUserId}`).value;
+  const restaurantId = chosenRestaurantId(adminUserId);
+  if (!restaurantId) { showGlobalError("Choose a restaurant from the list (or type its #id) first."); return; }
   const response = await api(`/admin/platform/admin-users/${adminUserId}/restaurants/${restaurantId}`, { method: "POST" });
   if (!response.ok) { showGlobalError(await describeError(response, "Could not grant access.")); return; }
   loadPlatformTab();
 }
 
 async function revokeAccess(adminUserId) {
-  const restaurantId = document.getElementById(`grant-select-${adminUserId}`).value;
+  const restaurantId = chosenRestaurantId(adminUserId);
+  if (!restaurantId) { showGlobalError("Choose a restaurant from the list (or type its #id) first."); return; }
   const response = await api(`/admin/platform/admin-users/${adminUserId}/restaurants/${restaurantId}`, { method: "DELETE" });
   if (!response.ok) { showGlobalError(await describeError(response, "Could not revoke access.")); return; }
   loadPlatformTab();

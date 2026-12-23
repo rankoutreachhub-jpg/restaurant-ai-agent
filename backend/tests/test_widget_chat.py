@@ -262,9 +262,11 @@ def test_two_widgets_never_cross_contaminate_gemini_context(client, monkeypatch,
 
 # --- Gemini failure behavior ---
 
-def test_booking_succeeds_but_final_reply_failure_does_not_persist_the_turn(
+def test_booking_succeeds_but_final_reply_failure_persists_a_truthful_turn(
     client, monkeypatch, admin_headers, second_restaurant, db
 ):
+    """Receptionist Task 17: a turn that SAVED a booking before the AI failed now tells the customer
+    what was saved, and that is the turn recorded."""
     created = _create_widget_config(client, admin_headers, second_restaurant)
     d = _fresh_date()
     call_count = {"n": 0}
@@ -285,7 +287,8 @@ def test_booking_succeeds_but_final_reply_failure_does_not_persist_the_turn(
     monkeypatch.setattr(llm_module.client.models, "generate_content", fake_generate_content)
 
     response = client.post(_chat_url(created["widget_key"]), json={"message": "Book me a table"})
-    assert response.status_code == 500
+    assert response.status_code == 200
+    assert "Your table is booked: reference #" in response.json()["reply"]
 
     booking = (
         db.query(models.Booking)
@@ -299,7 +302,8 @@ def test_booking_succeeds_but_final_reply_failure_does_not_persist_the_turn(
         models.Conversation.restaurant_id == second_restaurant,
         models.Conversation.channel == "widget",
     ).all()
-    assert not any(m.content == "Book me a table" for m in messages)
+    assert any(m.content == "Book me a table" for m in messages)
+    assert any(m.role == "assistant" and f"reference #{booking.id}" in m.content for m in messages)
 
 
 def test_plain_gemini_failure_returns_500_and_persists_nothing(client, monkeypatch, admin_headers, second_restaurant, db):

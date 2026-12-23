@@ -44,7 +44,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
-from .. import booking_policy, config, conversations, models, schemas, knowledge, llm
+from .. import booking_policy, config, conversations, models, schemas, knowledge, llm, turn_recovery
 from ..booking_management import make_manage_tool_handler, send_booking_change_notifications
 from ..booking_notifications import send_confirmation_email_task
 from .. import orders as order_service
@@ -142,42 +142,57 @@ def chat(
         change_event_ids: list = []
         created_order_ids: list = []
         booking_on = _booking_enabled(db, restaurant)
-        reply = llm.generate_reply(
-            user_message=request.message,
-            history=history,
-            restaurant_context=restaurant_context,
-            # No booking tool at all when the restaurant has bookings
-            # switched off: the model cannot create one even if it tries.
-            book_tool_handler=(
-                make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
-                if booking_on
-                else None
-            ),
-            # Receptionist Task 11: change/cancel an existing booking, under
-            # the same online-booking switch.
-            manage_tool_handler=(
-                make_manage_tool_handler(db, restaurant, conversation, "web", tool_call_flag, change_event_ids)
-                if booking_on
-                else None
-            ),
-            # Receptionist Task 12: collection orders, only if the
-            # restaurant switched online ordering on (opt-in).
-            order_tool_handler=(
-                order_service.make_order_tool_handler(db, restaurant, conversation, "web", tool_call_flag,
-                                                      created_order_ids)
-                if order_service.ordering_enabled(db, restaurant.id)
-                else None
-            ),
-            # Receptionist Task 4: staff handoff. The handoff state rides on
-            # persist_turn()'s commit below, so it only exists if the
-            # customer actually gets this reply.
-            handoff_tool_handler=make_handoff_tool_handler(
-                db, restaurant, conversation, tool_call_flag, handoff_notify_ids,
-                customer_message=request.message, support_case_ids=support_case_ids,
-            ),
-            # Receptionist Task 13: customers check their support request.
-            support_lookup_handler=support.make_support_lookup_handler(db, restaurant, conversation),
-        )
+        try:
+            reply = llm.generate_reply(
+                user_message=request.message,
+                history=history,
+                restaurant_context=restaurant_context,
+                # No booking tool at all when the restaurant has bookings
+                # switched off: the model cannot create one even if it tries.
+                book_tool_handler=(
+                    make_booking_tool_handler(db, restaurant, tool_call_flag, confirmed_booking_ids)
+                    if booking_on
+                    else None
+                ),
+                # Receptionist Task 11: change/cancel an existing booking, under
+                # the same online-booking switch.
+                manage_tool_handler=(
+                    make_manage_tool_handler(db, restaurant, conversation, "web", tool_call_flag, change_event_ids)
+                    if booking_on
+                    else None
+                ),
+                # Receptionist Task 12: collection orders, only if the
+                # restaurant switched online ordering on (opt-in).
+                order_tool_handler=(
+                    order_service.make_order_tool_handler(db, restaurant, conversation, "web", tool_call_flag,
+                                                          created_order_ids)
+                    if order_service.ordering_enabled(db, restaurant.id)
+                    else None
+                ),
+                # Receptionist Task 4: staff handoff. The handoff state rides on
+                # persist_turn()'s commit below, so it only exists if the
+                # customer actually gets this reply.
+                handoff_tool_handler=make_handoff_tool_handler(
+                    db, restaurant, conversation, tool_call_flag, handoff_notify_ids,
+                    customer_message=request.message, support_case_ids=support_case_ids,
+                ),
+                # Receptionist Task 13: customers check their support request.
+                support_lookup_handler=support.make_support_lookup_handler(db, restaurant, conversation),
+            )
+        except Exception:
+            # Receptionist Task 17: if this turn already SAVED a booking, change or
+            # order before the AI failed, tell the customer exactly what was saved
+            # and carry on (turn saved, notifications sent) instead of a false
+            # "something went wrong". Nothing saved: the original error stands.
+            reply = turn_recovery.recovery_reply(db, restaurant.id, confirmed_booking_ids,
+                                                 change_event_ids, created_order_ids)
+            if reply is None:
+                raise
+            logger.warning("AI reply failed after an action was saved; sent a recovery reply "
+                           "(restaurant_id=%s channel=web)", restaurant.id)
+            handoff_notify_ids.clear()      # an unsaved handoff was rolled back
+            support_case_ids.clear()
+            tool_call_flag.append(True)
 
         # Only reached once a reply genuinely exists — never on any
         # exception path below, including the case where the booking
@@ -214,6 +229,8 @@ def chat(
             event_id = order_service.received_event_id(db, order_id)
             if event_id:
                 background_tasks.add_task(order_service.notify_customer_task, event_id)
+            # Receptionist Task 17: staff are told about every new order.
+            background_tasks.add_task(order_service.send_staff_order_notification_task, order_id)
 
         return schemas.ChatResponse(reply=reply)
 

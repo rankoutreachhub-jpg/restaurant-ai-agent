@@ -214,7 +214,9 @@ def test_closed_day_rejection_does_not_create_a_booking(client, monkeypatch, db)
         db.commit()
 
 
-def test_tool_round_trip_failure_falls_back_to_generic_500(client, monkeypatch):
+def test_tool_round_trip_failure_after_a_booking_reports_the_saved_booking(client, monkeypatch):
+    """Receptionist Task 17: a turn that SAVED a booking before the AI failed now tells the customer
+    exactly what was saved (app/turn_recovery.py), instead of a false "something went wrong"."""
     call_count = {"n": 0}
 
     def fake_generate_content(model, contents, config):
@@ -242,10 +244,10 @@ def test_tool_round_trip_failure_falls_back_to_generic_500(client, monkeypatch):
         "/chat", json={"message": "Book me in", "history": [], "restaurant_id": 1}
     )
 
-    assert response.status_code == 500
-    assert response.json() == {
-        "detail": "Sorry, something went wrong on our end. Please try again shortly."
-    }
+    assert response.status_code == 200
+    reply = response.json()["reply"]
+    assert reply.startswith("Sorry, I had a problem finishing my reply, but this is saved:")
+    assert "Your table is booked: reference #" in reply and f"at {_SAFE_TIME} for 2" in reply
 
 
 def test_tool_call_cannot_redirect_a_booking_to_another_restaurant(

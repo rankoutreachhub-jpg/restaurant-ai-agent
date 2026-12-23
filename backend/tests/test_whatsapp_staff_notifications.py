@@ -148,8 +148,10 @@ def test_staff_are_told_about_a_saved_booking_even_if_the_ai_reply_fails(
     pnid = _number(whatsapp_number, second_restaurant)
     FakeGemini(monkeypatch, _args(customer="WA AI Failed"), fail_second=True)
     process_incoming_message(pnid, _message())
-    assert _booking(db, second_restaurant, "WA AI Failed") is not None
-    assert wa_replies == []                                 # nothing sent to the customer
+    booking = _booking(db, second_restaurant, "WA AI Failed")
+    assert booking is not None
+    # Receptionist Task 17: the customer is now told what was saved (was: nothing).
+    assert len(wa_replies) == 1 and f"reference #{booking.id}" in wa_replies[0][2]
     assert [e["to"] for e in outbox.staff()] == [owner]
 
 

@@ -39,9 +39,10 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import email_client, inventory, models, whatsapp_client
+from . import config, email_client, inventory, models, whatsapp_client
 from . import staff_booking_notifications as sbn
 from .database import SessionLocal
+from .roles import ORDERS_MANAGE
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +337,13 @@ def notify_customer_task(event_id: int) -> None:
             if conversation is None or not conversation.external_id or number is None:
                 logger.info("Order update not sent: no WhatsApp route (order_id=%s)", order.id)
                 return
+            # Receptionist Task 17: same rule as support replies (Task 13) --
+            # free-text WhatsApp messages only within Meta's 24-hour window
+            # since the customer's last message; no approved templates exist.
+            from .support import whatsapp_window_open
+            if not whatsapp_window_open(db, conversation.id):
+                logger.info("Order update not sent: outside WhatsApp's 24-hour window (order_id=%s)", order.id)
+                return
             try:
                 whatsapp_client.send_text_message(number.phone_number_id, conversation.external_id, text)
                 sent = True
@@ -355,6 +363,71 @@ def notify_customer_task(event_id: int) -> None:
     except Exception:
         db.rollback()
         logger.exception("Unexpected error sending an order update (event_id=%s)", event_id)
+    finally:
+        db.close()
+
+
+# --- Staff notification of a new order (Receptionist Task 17) -------------------------
+
+STAFF_NOTIFIED_ACTION = "order.staff_notified"
+
+
+def build_staff_email(restaurant_name: str, order: models.Order) -> tuple:
+    """No phone number or email address: staff see those on the Orders board."""
+    lines = [f"New collection order #{order.id} at {restaurant_name} "
+             f"({CHANNEL_LABELS.get(order.channel, order.channel)}).", ""]
+    for item in order.items:
+        lines.append(f"  {item.quantity} x {item.name}" + (f" ({item.instructions})" if item.instructions else ""))
+    if order.notes:
+        lines += ["", "  The customer added a note — see the order on the board."]
+    lines += ["", f"Estimated total {_money(order.estimated_total)} — not paid online; the customer pays on collection.",
+              "", "It is NOT accepted yet. Accept or cancel it on the Orders board:",
+              f"{config.FRONTEND_BASE_URL.rstrip('/')}/admin.html", ""]
+    return f"New order #{order.id} — {restaurant_name}", "\n".join(lines)
+
+
+def send_staff_order_notification_task(order_id: int) -> None:
+    """Emails this restaurant's verified order staff (owner, manager, front
+    desk, kitchen staff, waiter) about one new order, at most once (durable
+    audit marker; per-recipient idempotency key; bounded retry). Never raises;
+    skipped when email isn't configured or no verified staff exist."""
+    db = SessionLocal()
+    try:
+        order = db.get(models.Order, order_id)
+        if order is None:
+            return
+        marker = json.dumps({"order_id": order.id}, sort_keys=True)
+        if db.query(models.AuditEvent.id).filter(models.AuditEvent.action == STAFF_NOTIFIED_ACTION,
+                                                 models.AuditEvent.restaurant_id == order.restaurant_id,
+                                                 models.AuditEvent.details == marker).first():
+            return
+        if not email_client.is_email_configured():
+            logger.info("Staff order notification skipped: email not configured (order_id=%s)", order.id)
+            return
+        from .staff_handoff import verified_staff_recipients
+        recipients = list(dict.fromkeys(verified_staff_recipients(db, order.restaurant_id, permission=ORDERS_MANAGE)))
+        if not recipients:
+            logger.info("Staff order notification skipped: no verified order staff (order_id=%s)", order.id)
+            return
+        restaurant = db.get(models.Restaurant, order.restaurant_id)
+        subject, text = build_staff_email(restaurant.name if restaurant else "your restaurant", order)
+        started, delivered = sbn._monotonic(), 0
+        for recipient in recipients:
+            key = "staff-order-" + hashlib.sha256(f"{order.id}|{recipient.lower()}".encode()).hexdigest()[:48]
+            if sbn._send_with_retry(to_email=recipient, subject=subject, text=text,
+                                    log_label=f"staff_order order_id={order.id}", idempotency_key=key,
+                                    started_at=started):
+                delivered += 1
+        if delivered:
+            from .audit import record_audit_event
+            record_audit_event(db, STAFF_NOTIFIED_ACTION, actor_type="system", restaurant_id=order.restaurant_id,
+                               details={"order_id": order.id})
+            db.commit()
+        logger.info("Staff order notification finished (order_id=%s recipients=%s delivered=%s)",
+                    order.id, len(recipients), delivered)
+    except Exception:
+        db.rollback()
+        logger.exception("Unexpected error in staff order notification (order_id=%s)", order_id)
     finally:
         db.close()
 
