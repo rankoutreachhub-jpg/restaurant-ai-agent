@@ -125,6 +125,44 @@ def _alembic_revision(env):
     return None
 
 
+# --- client tools matching the server's major version ------------------------------------
+#
+# A pg_dump/pg_restore NEWER than the server can write settings the server
+# doesn't have (e.g. version 17 issues "SET transaction_timeout", unknown to
+# PostgreSQL 16), and an OLDER pg_dump refuses to dump a newer server. So the
+# tools are chosen per server: PG_BIN_DIR if set, else the Debian/Ubuntu
+# location /usr/lib/postgresql/<major>/bin when installed, else PATH; and a
+# mismatch is refused up front with a clear instruction.
+
+def _server_major(env) -> int:
+    return int(_psql_rows(env, "SHOW server_version_num")[0][0]) // 10000
+
+
+def _tool(name: str, server_major: int) -> str:
+    explicit = os.environ.get("PG_BIN_DIR", "").strip()
+    if explicit:
+        return str(Path(explicit) / name)
+    versioned = Path(f"/usr/lib/postgresql/{server_major}/bin/{name}")
+    return str(versioned) if versioned.exists() else name
+
+
+def _client_major(tool: str) -> int:
+    text = _run([tool, "--version"], dict(os.environ), what=f"{Path(tool).name} --version").stdout.decode()
+    match = re.search(r"\(PostgreSQL\)\s*(\d+)", text)            # "pg_dump (PostgreSQL) 16.15 (Ubuntu …)"
+    if not match:
+        raise BackupError(f"Could not read the version of {Path(tool).name}.")
+    return int(match.group(1))
+
+
+def _matching_tool(name: str, server_major: int, *, allow_newer: bool) -> str:
+    tool = _tool(name, server_major)
+    client = _client_major(tool)
+    if client < server_major or (client > server_major and not allow_newer):
+        raise BackupError(f"{name} is version {client} but the server is PostgreSQL {server_major}. Install the "
+                          f"PostgreSQL {server_major} client tools, or point PG_BIN_DIR at them.")
+    return tool
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -181,18 +219,21 @@ def backup(database_url_env, out_dir, passphrase_env=None, now=None) -> Path:
     work = Path(tempfile.mkdtemp(prefix="jantar-backup-", dir=out))
     try:
         dump = work / "db.dump"
-        _run(["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(dump)], env,
+        server_major = _server_major(env)
+        pg_dump = _matching_tool("pg_dump", server_major, allow_newer=False)
+        _run([pg_dump, "--format=custom", "--no-owner", "--no-privileges", "--file", str(dump)], env,
              what="pg_dump")
         payload = dump
         if passphrase:
             payload = work / "db.dump.gpg"
             _gpg(["--symmetric", "--cipher-algo", "AES256", "--s2k-digest-algo", "SHA512"], passphrase, dump,
                  payload, "Encryption")
-        version = _run(["pg_dump", "--version"], env, what="pg_dump --version").stdout.decode().strip()
+        version = _run([pg_dump, "--version"], env, what="pg_dump --version").stdout.decode().strip()
         manifest = {
             "file": final.name, "sha256": _sha256(payload), "bytes": payload.stat().st_size,
             "encrypted": bool(passphrase), "created_at_utc": stamp, "database": db,
             "alembic_revision": revision, "table_row_counts": counts, "pg_dump": version,
+            "server_major": server_major,
             "format": "pg_dump custom (-Fc), --no-owner --no-privileges",
         }
         payload.rename(final)                       # complete file appears atomically
@@ -215,7 +256,10 @@ def _readable_archive(path: Path, passphrase_env=None) -> int:
                 raise BackupError("This backup is encrypted: pass --passphrase-env.")
             archive = work / "db.dump"
             _gpg(["--decrypt"], passphrase, path, archive, "Decryption")
-        listing = _run(["pg_restore", "--list", str(archive)], dict(os.environ), what="pg_restore --list")
+        manifest = json.loads(manifest_path(path).read_text()) if manifest_path(path).is_file() else {}
+        pg_restore = _tool("pg_restore", int(manifest.get("server_major") or 0)) if manifest.get("server_major") \
+            else "pg_restore"
+        listing = _run([pg_restore, "--list", str(archive)], dict(os.environ), what="pg_restore --list")
         entries = [line for line in listing.stdout.decode().splitlines() if line and not line.startswith(";")]
         if not entries:
             raise BackupError("The archive contains no entries.")
@@ -260,7 +304,8 @@ def restore_drill(backup_file, target_url_env, passphrase_env=None) -> dict:
         if path.name.endswith(".gpg"):
             archive = work / "db.dump"
             _gpg(["--decrypt"], _passphrase(passphrase_env), path, archive, "Decryption")
-        _run(["pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction",
+        pg_restore = _matching_tool("pg_restore", _server_major(env), allow_newer=False)
+        _run([pg_restore, "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction",
               "--dbname", env["PGDATABASE"], str(archive)], env, what="pg_restore")
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -52,6 +52,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
 
+      # tests/test_db_backup.py restores backups into the PostgreSQL 16 service;
+      # pg_dump/pg_restore must match its major version (a newer client writes
+      # settings PostgreSQL 16 doesn't have). backend/ops/db_backup.py picks
+      # /usr/lib/postgresql/16/bin automatically once these are installed.
+      - name: Install PostgreSQL 16 client tools and GnuPG for the backup tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16 gnupg
+          /usr/lib/postgresql/16/bin/pg_dump --version
+
       - name: Install Chromium for the browser tests
         working-directory: backend
         run: |

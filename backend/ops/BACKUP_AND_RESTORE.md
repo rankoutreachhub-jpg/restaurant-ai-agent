@@ -15,8 +15,15 @@ Tool: `backend/ops/db_backup.py` (Receptionist Task 18). Tested by
 
 ## Requirements (operator machine or scheduled job — not the app image)
 
-* PostgreSQL client tools `pg_dump`, `pg_restore` and `psql`, at the server's
-  major version or newer (production runs PostgreSQL 16).
+* PostgreSQL client tools `pg_dump`, `pg_restore` and `psql` **of the same
+  major version as the server** (production runs PostgreSQL 16). A newer
+  client writes settings an older server doesn't have: pg_restore 17 issues
+  `SET transaction_timeout`, so every restore into PostgreSQL 16 fails. CI
+  found exactly this. The tool picks `/usr/lib/postgresql/<major>/bin` when
+  it's installed (Debian/Ubuntu: `apt install postgresql-client-16`), or
+  `PG_BIN_DIR` if you set it. Otherwise it uses `PATH`. If the versions
+  don't match, it refuses up front with an instruction rather than failing
+  halfway through.
 * GnuPG 2 for encryption (`gpg`).
 * Python 3.11+ (standard library only).
 

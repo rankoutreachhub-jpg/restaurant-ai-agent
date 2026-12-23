@@ -228,3 +228,27 @@ def test_prune_keeps_the_newest_and_only_ever_touches_its_own_files(tmp_path):
         "someone-elses-backup.dump"])
     with pytest.raises(db_backup.BackupError, match="never deletes every backup"):
         db_backup.prune(tmp_path, keep=0, apply=True)
+
+
+def _fake_tools(directory, version):
+    """Stand-in pg_dump / pg_restore that only report a version (never run)."""
+    directory.mkdir()
+    for name in ("pg_dump", "pg_restore"):
+        tool = directory / name
+        tool.write_text(f"#!/bin/sh\necho '{name} (PostgreSQL) {version}.1'\n")
+        tool.chmod(0o755)
+    return directory
+
+
+@needs_pg
+@pytest.mark.parametrize("client", [99, 1], ids=["client-newer-than-server", "client-older-than-server"])
+def test_mismatched_client_tools_are_refused_with_a_clear_instruction(databases, tmp_path, monkeypatch, client):
+    """CI found it: a newer pg_restore (17) writes settings PostgreSQL 16 lacks
+    (SET transaction_timeout), so tools must match the server's major version."""
+    _env(monkeypatch, SRC_URL=databases["source"], DRILL_URL=databases["drill"])
+    good = db_backup.backup("SRC_URL", tmp_path / "good")                 # matching tools
+    assert json.loads(db_backup.manifest_path(good).read_text())["server_major"] >= 13
+    monkeypatch.setenv("PG_BIN_DIR", str(_fake_tools(tmp_path / "fake", client)))
+    with pytest.raises(db_backup.BackupError, match="Install the PostgreSQL .* client tools"):
+        db_backup.backup("SRC_URL", tmp_path / "bad")
+    assert not (tmp_path / "bad").exists() or not any((tmp_path / "bad").iterdir())
