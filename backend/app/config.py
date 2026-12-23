@@ -470,6 +470,64 @@ except ValueError:
 # concept this project doesn't otherwise have.
 DISABLE_DOCS = os.getenv("DISABLE_DOCS", "").strip().lower() in ("1", "true", "yes")
 
+# --- Deployment environment (Receptionist Task 18) ---------------------------
+# APP_ENV = development (default) | staging | production. Development keeps
+# every zero-setup default (SQLite, /docs, warnings only). staging and
+# production refuse to start on settings that are only safe on a laptop:
+#   - DATABASE_URL must be PostgreSQL (the SQLite default lives inside the
+#     container and is lost on every redeploy),
+#   - ADMIN_API_KEY (and any ADMIN_API_KEY_PREVIOUS) at least 32 characters,
+#   - ACTIVATION_TOKEN_SECRET (32+) and an https FRONTEND_BASE_URL set,
+#   - WHATSAPP_APP_SECRET set whenever WHATSAPP_ACCESS_TOKEN is,
+#   - PADDLE_WEBHOOK_SECRET set whenever PADDLE_CHECKOUT_TOKEN_SECRET is,
+# and the interactive API docs are switched off. Opt-in on purpose: an
+# existing deployment behaves exactly as before until APP_ENV is set.
+APP_ENVIRONMENTS = ("development", "staging", "production")
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower() or "development"
+IS_DEPLOYED_ENV = APP_ENV in ("staging", "production")
+if IS_DEPLOYED_ENV:
+    DISABLE_DOCS = True
+MIN_DEPLOYED_SECRET_LENGTH = 32
+
+# Outbound Gemini calls (Receptionist Task 18): without a timeout a hung
+# request would hold a server worker thread indefinitely.
+GEMINI_TIMEOUT_SECONDS = 30
+
+
+def deployed_environment_problems(app_env, database_url, admin_api_key, admin_api_key_previous,
+                                  activation_secret, frontend_base_url, whatsapp_access_token,
+                                  whatsapp_app_secret, paddle_checkout_secret, paddle_webhook_secret):
+    """Settings that must never reach staging/production. Pure function so the
+    rules are unit-tested without restarting the process. Never echoes a
+    secret's value -- only which setting is wrong."""
+    if app_env not in APP_ENVIRONMENTS:
+        return [f"APP_ENV must be one of {', '.join(APP_ENVIRONMENTS)} (got {app_env!r})."]
+    if app_env == "development":
+        return []
+    problems = []
+    if not database_url.startswith(("postgresql://", "postgresql+psycopg2://", "postgres://")):
+        problems.append(f"APP_ENV={app_env} requires DATABASE_URL to point at PostgreSQL. The SQLite default "
+                        "lives inside the container and is lost on every redeploy.")
+    if len(admin_api_key) < MIN_DEPLOYED_SECRET_LENGTH:
+        problems.append(f"APP_ENV={app_env} requires ADMIN_API_KEY to be at least {MIN_DEPLOYED_SECRET_LENGTH} "
+                        "characters (generate one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\").")
+    if admin_api_key_previous and len(admin_api_key_previous) < MIN_DEPLOYED_SECRET_LENGTH:
+        problems.append(f"ADMIN_API_KEY_PREVIOUS must be at least {MIN_DEPLOYED_SECRET_LENGTH} characters, "
+                        "or removed once the key rotation is complete.")
+    if len(activation_secret) < MIN_DEPLOYED_SECRET_LENGTH:
+        problems.append(f"APP_ENV={app_env} requires ACTIVATION_TOKEN_SECRET (at least "
+                        f"{MIN_DEPLOYED_SECRET_LENGTH} characters) for signup and password-reset links.")
+    if not frontend_base_url.startswith("https://"):
+        problems.append(f"APP_ENV={app_env} requires FRONTEND_BASE_URL to be the https:// address of the "
+                        "frontend (links in emails point there).")
+    if whatsapp_access_token and not whatsapp_app_secret:
+        problems.append("WHATSAPP_ACCESS_TOKEN is set but WHATSAPP_APP_SECRET is not: every incoming WhatsApp "
+                        "webhook would be rejected as unsigned.")
+    if paddle_checkout_secret and not paddle_webhook_secret:
+        problems.append("PADDLE_CHECKOUT_TOKEN_SECRET is set but PADDLE_WEBHOOK_SECRET is not: Paddle "
+                        "subscription webhooks would all be rejected, so payments would never activate plans.")
+    return problems
+
 
 def validate_config():
     """
@@ -583,6 +641,12 @@ def validate_config():
     problems.extend(frontend_base_url_problems(FRONTEND_BASE_URL, CREDENTIALED_ORIGINS, PADDLE_ENVIRONMENT))
     if DEMO_CHAT_CONFIG_PROBLEM:
         problems.append(DEMO_CHAT_CONFIG_PROBLEM)
+    problems.extend(deployed_environment_problems(
+        APP_ENV, DATABASE_URL, ADMIN_API_KEY, ADMIN_API_KEY_PREVIOUS, ACTIVATION_TOKEN_SECRET, FRONTEND_BASE_URL,
+        WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, PADDLE_CHECKOUT_TOKEN_SECRET, PADDLE_WEBHOOK_SECRET))
+    if APP_ENV == "development" and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_ENVIRONMENT_NAME")):
+        print("WARNING: running on Railway with APP_ENV unset (development). Set APP_ENV=production "
+              "(or staging) so unsafe defaults are refused at startup. See backend/.env.example.")
     if PADDLE_ENVIRONMENT == "sandbox" and not PADDLE_CONFIG_PROBLEMS:
         print("NOTE: PADDLE_ENVIRONMENT=sandbox — Paddle test payments only (staging).")
 

@@ -94,8 +94,10 @@ def test_vercel_config_sets_only_strict_frame_and_type_headers():
     config = json.loads(VERCEL_JSON.read_text())
     assert set(config) == {"headers"}          # no rewrites/builds/redirects: headers only
     headers = vercel_headers()
+    # Receptionist Task 18: the CSP also forbids plugins, <base> hijacking and
+    # form posts to other origins (stricter, never looser).
     assert headers == {
-        "Content-Security-Policy": "frame-ancestors 'self'",
+        "Content-Security-Policy": "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'",
         "X-Frame-Options": "SAMEORIGIN",
         "X-Content-Type-Options": "nosniff",
     }

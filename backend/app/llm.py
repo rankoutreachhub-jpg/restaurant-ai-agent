@@ -32,7 +32,12 @@ from .orders import ORDER_STATUS_TOOL, PLACE_ORDER_TOOL
 from .support import CHECK_TOOL as CHECK_SUPPORT_TOOL
 from .staff_handoff import HANDOFF_REASONS, HANDOFF_TOOL_NAME
 
-client = genai.Client(api_key=config.GEMINI_API_KEY)
+# Receptionist Task 18: every Gemini request has a bounded timeout (the SDK's
+# default is none, so one hung call could hold a worker thread forever). A
+# timeout raises like any other Gemini failure, which every caller already
+# handles without claiming success (see app/turn_recovery.py).
+client = genai.Client(api_key=config.GEMINI_API_KEY,
+                      http_options=types.HttpOptions(timeout=config.GEMINI_TIMEOUT_SECONDS * 1000))
 
 MODEL_NAME = config.GEMINI_MODEL_NAME
 

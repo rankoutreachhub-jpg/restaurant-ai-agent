@@ -295,3 +295,31 @@ def test_grant_and_revoke_use_one_shared_restaurant_list(
     page.locator(f"#grant-select-{user['id']} ~ button", has_text="Grant").click()
     page.wait_for_function("() => document.body.textContent.includes('Choose a restaurant from the list')",
                            timeout=5000)
+
+
+def test_the_superadmin_key_lives_only_in_this_tab(admin_headers, api_server, admin_page_server, browser):
+    """Receptionist Task 18: the platform-wide key is kept in sessionStorage
+    (gone when the tab closes), never in persistent localStorage; a copy an
+    older version left in localStorage is removed on load."""
+    key = admin_headers["X-Admin-API-Key"]
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(f"{admin_page_server}/admin.html")
+        page.evaluate("(k) => localStorage.setItem('adminApiKey', k)", key)     # left by an older version
+        page.reload()
+        page.wait_for_selector("#login-view", state="visible", timeout=5000)
+        assert page.evaluate("localStorage.getItem('adminApiKey')") is None      # removed, not used
+        _sign_in(page, admin_page_server, key)
+        assert page.evaluate("localStorage.getItem('adminApiKey')") is None
+        assert page.evaluate("sessionStorage.getItem('adminApiKey')") == key
+        page.reload()
+        page.wait_for_selector("#app-view", state="visible", timeout=5000)      # same tab: still signed in
+        other = context.new_page()
+        other.goto(f"{admin_page_server}/admin.html")
+        other.wait_for_selector("#login-view", state="visible", timeout=5000)   # a new tab must sign in
+        page.click("#logout-btn")
+        page.wait_for_selector("#login-view", state="visible", timeout=5000)
+        assert page.evaluate("sessionStorage.getItem('adminApiKey')") is None
+    finally:
+        context.close()

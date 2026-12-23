@@ -50,12 +50,21 @@ from starlette.responses import Response
 
 _HSTS_VALUE = "max-age=63072000; includeSubDomains"
 
+# Receptionist Task 18: API responses (JSON, the widget script) never need to
+# load or frame anything, so they get the strictest policy. FastAPI's own
+# /docs and /redoc pages load Swagger UI / ReDoc from a CDN and are excluded
+# (they are switched off whenever APP_ENV is staging or production).
+_API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+_DOCS_PATHS = ("/docs", "/redoc")
+
 
 async def security_headers_middleware(request: Request, call_next) -> Response:
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-Frame-Options"] = "DENY"
+    if not request.url.path.startswith(_DOCS_PATHS):
+        response.headers["Content-Security-Policy"] = _API_CSP
     if request.url.scheme == "https":
         response.headers["Strict-Transport-Security"] = _HSTS_VALUE
     return response

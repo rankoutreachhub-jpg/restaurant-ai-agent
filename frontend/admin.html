@@ -2,6 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Jantar AI — Admin</title>
 <meta name="robots" content="noindex, nofollow">
@@ -485,8 +486,10 @@
 <!--
   Auth model: reuses the existing X-Admin-API-Key header exactly as
   every other admin client (curl/PowerShell) always has — no new
-  authentication mechanism. The key is kept only in this browser's
-  localStorage and sent only as a request header, never as a query
+  authentication mechanism. The key is kept only in this browser TAB's
+  sessionStorage (Receptionist Task 18: it used to persist in
+  localStorage across browser restarts; an older copy there is removed
+  on load) and sent only as a request header, never as a query
   string, never logged to the console, and never rendered into the
   page anywhere (the ONE exception, by design: a newly-issued SCOPED
   ADMIN key shown once right after creation/rotation in the Platform
@@ -690,7 +693,8 @@ function signOut(message) {
   updateInventoryCount(0);
   inventoryState = null;
   overviewState = null;
-  localStorage.removeItem("adminApiKey");
+  sessionStorage.removeItem("adminApiKey");
+  localStorage.removeItem("adminApiKey");      // a copy left by an older version
   document.getElementById("app-view").style.display = "none";
   document.getElementById("login-view").style.display = "flex";
   document.getElementById("login-key").value = "";
@@ -724,7 +728,7 @@ async function trySignIn(key) {
     return { ok: false, detail: `Sign-in rejected — HTTP ${response.status}: ${reason}` };
   }
   identity = await response.json();
-  localStorage.setItem("adminApiKey", key);
+  sessionStorage.setItem("adminApiKey", key);
   await enterApp();
   return { ok: true };
 }
@@ -3343,7 +3347,10 @@ async function tryResumeSession() {
 }
 
 (async function boot() {
-  const savedKey = localStorage.getItem("adminApiKey");
+  // Receptionist Task 18: never keep the key beyond this tab; drop any
+  // persistent copy an older version of this page saved.
+  localStorage.removeItem("adminApiKey");
+  const savedKey = sessionStorage.getItem("adminApiKey");
   if (savedKey) {
     const result = await trySignIn(savedKey);
     if (!result.ok) signOut("");
