@@ -460,3 +460,39 @@ def generate_reply(
         )
 
     return (response.text or "").strip()
+
+
+# --- Staff assistants (Receptionist Tasks 14-15) ---------------------------------------
+
+STAFF_ASSISTANT_FALLBACK = "Sorry, I couldn't work that out. Please try asking in a different way."
+
+
+def run_staff_tool_loop(system_prompt: str, question: str, declarations: list, handlers: dict,
+                        max_rounds: int = 4, max_output_tokens: int = 700) -> tuple:
+    """Runs a staff-facing question through Gemini with the given tools.
+
+    Every function call is answered from `handlers` (an unknown or unoffered
+    name gets a "rejected" result — never a pretend success); up to
+    max_rounds rounds of calls. Returns (reply_text, [tool names called]).
+    Raises if Gemini fails; the caller reports that and changes nothing."""
+    config = types.GenerateContentConfig(system_instruction=system_prompt, max_output_tokens=max_output_tokens,
+                                         tools=[types.Tool(function_declarations=declarations)])
+    contents = [types.Content(role="user", parts=[types.Part(text=question)])]
+    called = []
+    response = client.models.generate_content(model=MODEL_NAME, contents=contents, config=config)
+    for _ in range(max_rounds):
+        calls = list(getattr(response, "function_calls", None) or [])
+        if not calls:
+            break
+        contents.append(response.candidates[0].content)
+        parts = []
+        for call in calls:
+            handler = handlers.get(call.name)
+            called.append(call.name)
+            result = handler(dict(call.args or {})) if handler else {"status": "rejected",
+                                                                       "reason": "Unknown tool requested."}
+            parts.append(types.Part.from_function_response(name=call.name, response=result))
+        contents.append(types.Content(role="user", parts=parts))
+        response = client.models.generate_content(model=MODEL_NAME, contents=contents, config=config)
+    reply = (response.text or "").strip() if not getattr(response, "function_calls", None) else ""
+    return reply or STAFF_ASSISTANT_FALLBACK, called

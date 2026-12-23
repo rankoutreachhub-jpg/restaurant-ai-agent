@@ -105,23 +105,31 @@ def page(browser):
     context.close()
 
 
+# The platform tab loads every restaurant (and each one's onboarding status),
+# so it slows as the shared test database fills up over a full run (559
+# restaurants by the time this file runs: ~1.7 s for onboarding-status
+# alone). 15 s still catches a genuine hang without depending on how much
+# data earlier tests created.
+PLATFORM_TAB_TIMEOUT_MS = 15000
+
+
 def _sign_in(page, admin_page_origin, admin_key):
     page.goto(f"{admin_page_origin}/admin.html")
     page.fill("#login-key", admin_key)
     page.click("#login-btn")
-    page.wait_for_selector("#app-view", state="visible", timeout=5000)
+    page.wait_for_selector("#app-view", state="visible", timeout=PLATFORM_TAB_TIMEOUT_MS)
 
 
 def _open_platform_tab(page):
     page.click("#platform-tab-btn")
-    page.wait_for_selector("#panel-platform", state="visible", timeout=5000)
+    page.wait_for_selector("#panel-platform", state="visible", timeout=PLATFORM_TAB_TIMEOUT_MS)
 
 
 def _create_admin_user_via_ui(page, label, restaurant_id):
     page.fill("#create-admin-user-form input[name='label']", label)
     page.select_option("#create-admin-user-form select[name='restaurant_ids']", str(restaurant_id))
     page.click("#create-admin-user-form button[type='submit']")
-    page.wait_for_selector("#key-reveal-slot .key-reveal", state="visible", timeout=5000)
+    page.wait_for_selector("#key-reveal-slot .key-reveal", state="visible", timeout=PLATFORM_TAB_TIMEOUT_MS)
 
 
 def test_new_admin_user_reveal_shows_one_time_warning_and_copy_button(
@@ -184,7 +192,7 @@ def test_admin_users_table_never_shows_the_plaintext_key_after_reveal(
     # (rendered straight from GET /admin/platform/admin-users) must never
     # contain the plaintext key anywhere on the page.
     page.reload()
-    page.wait_for_selector("#app-view", state="visible", timeout=5000)
+    page.wait_for_selector("#app-view", state="visible", timeout=PLATFORM_TAB_TIMEOUT_MS)
     _open_platform_tab(page)
 
     assert page.locator("#key-reveal-slot .key-reveal").count() == 0
@@ -199,7 +207,7 @@ def test_admin_users_table_has_clear_columns_and_no_plaintext_key(
     _open_platform_tab(page)
     _create_admin_user_via_ui(page, "Table columns test", second_restaurant)
     page.reload()
-    page.wait_for_selector("#app-view", state="visible", timeout=5000)
+    page.wait_for_selector("#app-view", state="visible", timeout=PLATFORM_TAB_TIMEOUT_MS)
     _open_platform_tab(page)
 
     # Final QA fix A2 wraps each table in a `.table-scroll` div (for
@@ -234,7 +242,7 @@ def test_rotation_still_works_from_the_dashboard(
     page.wait_for_function(
         "(oldKey) => { const el = document.getElementById('key-reveal-code'); return el && el.textContent !== oldKey; }",
         arg=old_key,
-        timeout=5000,
+        timeout=PLATFORM_TAB_TIMEOUT_MS,
     )
     new_key = page.locator("#key-reveal-code").inner_text()
 

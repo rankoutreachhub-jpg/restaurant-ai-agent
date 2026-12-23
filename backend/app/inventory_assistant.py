@@ -215,26 +215,7 @@ def ask(db, restaurant: models.Restaurant, question: str, can_propose: bool) -> 
     """Returns {"reply": str, "proposals": [...]}; raises on Gemini failure."""
     proposals: list = []
     handlers, declarations = make_tools(db, restaurant.id, can_propose, proposals)
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT.format(restaurant_name=restaurant.name,
-                                                change_rule=_CAN_PROPOSE if can_propose else _CANNOT_PROPOSE),
-        max_output_tokens=700, tools=[types.Tool(function_declarations=declarations)])
-    contents = [types.Content(role="user", parts=[types.Part(text=question)])]
-    response = llm.client.models.generate_content(model=llm.MODEL_NAME, contents=contents, config=config)
-    for _ in range(MAX_ROUNDS):
-        calls = list(getattr(response, "function_calls", None) or [])
-        if not calls:
-            break
-        contents.append(response.candidates[0].content)
-        parts = []
-        for call in calls:
-            handler = handlers.get(call.name)
-            result = handler(dict(call.args or {})) if handler else {"status": "rejected",
-                                                                       "reason": "Unknown tool requested."}
-            parts.append(types.Part.from_function_response(name=call.name, response=result))
-        contents.append(types.Content(role="user", parts=parts))
-        response = llm.client.models.generate_content(model=llm.MODEL_NAME, contents=contents, config=config)
-    reply = (response.text or "").strip() if not getattr(response, "function_calls", None) else ""
-    if not reply:
-        reply = "Sorry, I couldn't work that out. Please try asking in a different way."
+    prompt = SYSTEM_PROMPT.format(restaurant_name=restaurant.name,
+                                  change_rule=_CAN_PROPOSE if can_propose else _CANNOT_PROPOSE)
+    reply, _ = llm.run_staff_tool_loop(prompt, question, declarations, handlers, max_rounds=MAX_ROUNDS)
     return {"reply": reply, "proposals": proposals}

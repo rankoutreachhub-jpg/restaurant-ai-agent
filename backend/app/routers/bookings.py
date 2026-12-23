@@ -16,6 +16,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, s
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
+from ..audit import record_audit_event
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
 from ..roles import BOOKINGS_MANAGE, BOOKINGS_VIEW
@@ -125,9 +126,14 @@ def update_booking_endpoint(
     restaurant = require_restaurant_access(restaurant_id, db, current_admin, permission=BOOKINGS_MANAGE)
     booking = _get_booking_or_404(db, restaurant_id, booking_id)
     try:
-        return update_booking(db, restaurant, booking, data)
+        updated = update_booking(db, restaurant, booking, data)
     except BookingConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    # Receptionist Task 15: staff booking changes appear in operational activity.
+    record_audit_event(db, "booking.staff_updated", actor=current_admin, restaurant_id=restaurant_id,
+                       details={"booking_id": booking_id, "fields": sorted(data.model_dump(exclude_unset=True))})
+    db.commit()
+    return updated
 
 
 # =========================================================
@@ -145,6 +151,8 @@ def delete_booking(
     booking = _get_booking_or_404(db, restaurant_id, booking_id)
 
     db.delete(booking)
+    record_audit_event(db, "booking.staff_deleted", actor=current_admin, restaurant_id=restaurant_id,
+                       details={"booking_id": booking_id})
     db.commit()
 
     return {"message": "Booking deleted successfully", "booking_id": booking_id}

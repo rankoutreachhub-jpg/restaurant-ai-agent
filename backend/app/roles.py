@@ -63,6 +63,11 @@ SUPPORT_MANAGE = "support.manage"
 INVENTORY_VIEW = "inventory.view"
 INVENTORY_STOCK = "inventory.stock"
 INVENTORY_MANAGE = "inventory.manage"
+# Manager overview (Receptionist Task 15): the cross-module operations
+# dashboard and read-only AI manager assistant. Owners and managers only
+# (platform support read-only); every other role keeps using its own tabs
+# (orders, support, inventory), which show only what its work needs.
+OPERATIONS_VIEW = "operations.view"
 BILLING_VIEW = "billing.view"
 BILLING_MANAGE = "billing.manage"
 
@@ -73,6 +78,7 @@ ALL_PERMISSIONS = frozenset({
     ORDERS_VIEW, ORDERS_MANAGE,
     SUPPORT_VIEW, SUPPORT_MANAGE,
     INVENTORY_VIEW, INVENTORY_STOCK, INVENTORY_MANAGE,
+    OPERATIONS_VIEW,
     BILLING_VIEW, BILLING_MANAGE,
 })
 
@@ -85,7 +91,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         RESTAURANT_VIEW, RESTAURANT_MANAGE,
         BOOKINGS_VIEW, BOOKINGS_MANAGE,
         CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE, ORDERS_VIEW, ORDERS_MANAGE,
-        SUPPORT_VIEW, SUPPORT_MANAGE, INVENTORY_VIEW, INVENTORY_STOCK, INVENTORY_MANAGE, BILLING_VIEW,
+        SUPPORT_VIEW, SUPPORT_MANAGE, INVENTORY_VIEW, INVENTORY_STOCK, INVENTORY_MANAGE, OPERATIONS_VIEW,
+        BILLING_VIEW,
     }),
     FRONT_DESK: frozenset({
         RESTAURANT_VIEW, BOOKINGS_VIEW, BOOKINGS_MANAGE, CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE,

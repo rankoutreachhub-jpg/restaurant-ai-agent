@@ -397,6 +397,32 @@
     box-shadow: 0 1px 4px rgba(0,0,0,0.06); overflow-wrap: anywhere; }
   .inv-proposal { background: #fff8e1; border: 1px dashed #e0c25a; border-radius: 8px; padding: 10px 12px; margin-top: 8px; font-size: 13px; }
   .inv-proposal .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  /* --- Manager overview (Receptionist Task 15) --- */
+  .ov-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .ov-toolbar input, .ov-toolbar button, .ov-assistant button { min-height: 38px; padding: 7px 12px; font-size: 13px;
+    border-radius: 6px; border: 1px solid #ddd; background: #fff; cursor: pointer; font-family: inherit; }
+  .ov-toolbar button.active, .ov-assistant button.primary { background: #7a2e2e; border-color: #7a2e2e; color: #fff; }
+  .ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .ov-card { background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    border: none; border-top: 4px solid #6b8fb5; text-align: left; font: inherit; cursor: pointer; min-height: 44px; }
+  .ov-card.warn { border-top-color: #c58a00; }
+  .ov-card.alert { border-top-color: #b00020; }
+  .ov-card strong { display: block; font-size: 24px; margin: 2px 0; }
+  .ov-card .sub { font-size: 12px; color: #666; }
+  .ov-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .ov-section { background: #fff; border-radius: 8px; padding: 12px 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    margin-bottom: 14px; overflow-wrap: anywhere; }
+  .ov-section h3 { margin: 0 0 8px; font-size: 14px; }
+  .ov-section ul { margin: 0; padding-left: 18px; font-size: 13px; }
+  .ov-section li { margin-bottom: 4px; }
+  .ov-attention li.high { color: #8b0016; }
+  .ov-outlook { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .ov-outlook th, .ov-outlook td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #eee;
+    overflow-wrap: normal; word-break: normal; }
+  .ov-assistant textarea { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px;
+    font: inherit; font-size: 13px; box-sizing: border-box; }
+  .ov-reply { white-space: pre-wrap; font-size: 13.5px; margin-top: 10px; }
+  @media (max-width: 800px) { .ov-columns { grid-template-columns: 1fr; } }
   @media (max-width: 700px) {
     .inv-row { grid-template-columns: 1fr 1fr; }
     .inv-row .name-cell { grid-column: 1 / -1; }
@@ -491,6 +517,7 @@
   </header>
 
   <nav id="tabs">
+    <button data-tab="overview">Overview</button>
     <button data-tab="restaurant" class="active">Restaurant</button>
     <button data-tab="menu">Menu</button>
     <button data-tab="hours">Opening Hours</button>
@@ -516,6 +543,7 @@
     <div class="panel" id="panel-orders"></div>
     <div class="panel" id="panel-support"></div>
     <div class="panel" id="panel-inventory"></div>
+    <div class="panel" id="panel-overview"></div>
     <div class="panel" id="panel-conversations"></div>
     <div class="panel" id="panel-widget"></div>
     <div class="panel" id="panel-subscription"></div>
@@ -661,6 +689,7 @@ function signOut(message) {
   supportState = null;
   updateInventoryCount(0);
   inventoryState = null;
+  overviewState = null;
   localStorage.removeItem("adminApiKey");
   document.getElementById("app-view").style.display = "none";
   document.getElementById("login-view").style.display = "flex";
@@ -774,6 +803,7 @@ const TAB_LOADERS = {
   orders: loadOrdersTab,
   support: loadSupportTab,
   inventory: loadInventoryTab,
+  overview: loadOverviewTab,
   conversations: loadConversationsTab,
   widget: loadWidgetTab,
   subscription: loadSubscriptionTab,
@@ -2447,6 +2477,157 @@ async function askInventoryAssistant() {
     box.innerHTML = `<strong>Recorded:</strong> ${escapeHtml(r.body.movement_label)} ${escapeHtml(r.body.change)} ${escapeHtml(r.body.unit_label)} of ${escapeHtml(r.body.item_name)}. Now ${escapeHtml(r.body.balance_after)} ${escapeHtml(r.body.unit_label)}.`;
     refreshInventorySummary();
   }));
+}
+
+// ---------------------------------------------------------------
+// Overview — manager operations overview (Receptionist Task 15)
+// ---------------------------------------------------------------
+// GET /admin/restaurant/{id}/operations/overview?date=YYYY-MM-DD (UK day)
+// and POST .../operations/assistant, through the shared api() helper.
+// Owners and managers (platform support read-only) only; other roles get
+// a 403 and a pointer to their own tabs. Everything here is read-only;
+// every value is rendered via escapeHtml() or Number(). No money figures
+// exist (no online payments), so none are shown.
+
+let overviewState = null;   // { restaurantId, date }
+
+function ukToday() {
+  // YYYY-MM-DD for the current Europe/London calendar day.
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(new Date());
+  const get = (t) => parts.find(p => p.type === t).value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+function shiftDate(iso, days) {
+  const d = new Date(iso + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+async function loadOverviewTab() {
+  const panel = document.getElementById("panel-overview");
+  if (!currentRestaurantId) { panel.innerHTML = "<p class='muted'>No restaurant selected.</p>"; return; }
+  if (!overviewState || overviewState.restaurantId !== currentRestaurantId) {
+    overviewState = { restaurantId: currentRestaurantId, date: ukToday() };
+  }
+  const s = overviewState, today = ukToday();
+  panel.innerHTML = `
+    <div class="ov-toolbar">
+      <button type="button" data-day="${shiftDate(today, -1)}" class="${s.date === shiftDate(today, -1) ? "active" : ""}">Yesterday</button>
+      <button type="button" data-day="${today}" class="${s.date === today ? "active" : ""}">Today</button>
+      <button type="button" data-day="${shiftDate(today, 1)}" class="${s.date === shiftDate(today, 1) ? "active" : ""}">Tomorrow</button>
+      <label class="muted">Date <input type="date" id="ov-date" value="${escapeHtml(s.date)}"></label>
+      <button type="button" id="ov-refresh">Refresh</button>
+    </div>
+    <div id="ov-body" aria-busy="true"><p class="muted">Loading overview…</p></div>`;
+  panel.querySelectorAll("[data-day]").forEach(b => b.addEventListener("click", () => { s.date = b.dataset.day; loadOverviewTab(); }));
+  document.getElementById("ov-date").addEventListener("change", (e) => { if (e.target.value) { s.date = e.target.value; loadOverviewTab(); } });
+  document.getElementById("ov-refresh").addEventListener("click", loadOverviewTab);
+  const restaurantId = s.restaurantId;
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/operations/overview?date=${encodeURIComponent(s.date)}`);
+  } catch (err) {
+    if (err.message === "unauthorized") return;
+    const body = document.getElementById("ov-body");
+    if (body) { body.removeAttribute("aria-busy"); body.innerHTML = `<div class="error-banner">Could not load the overview. Please check your connection and try again.</div>`; }
+    return;
+  }
+  const body = document.getElementById("ov-body");
+  if (restaurantId !== currentRestaurantId || !body) return;
+  body.removeAttribute("aria-busy");
+  if (response.status === 403) {
+    body.innerHTML = `<p class="muted" id="ov-no-access">The operations overview is for owners and managers.
+      Your work is in the tabs for your role:
+      <button type="button" data-goto="orders">Orders</button> <button type="button" data-goto="support">Support</button>
+      <button type="button" data-goto="inventory">Inventory</button> <button type="button" data-goto="bookings">Bookings</button></p>`;
+    body.querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", () => setActiveTab(b.dataset.goto)));
+    return;
+  }
+  if (!response.ok) {
+    body.innerHTML = `<div class="error-banner">${escapeHtml(await describeError(response, "Could not load the overview."))}</div>`;
+    return;
+  }
+  renderOverview(await response.json());
+}
+
+function renderOverview(o) {
+  const body = document.getElementById("ov-body");
+  const n = (v) => Number(v) || 0;
+  const live = o.live_orders, sup = o.support, inv = o.inventory, b = o.bookings;
+  const dayLabel = o.is_today ? "Today" : escapeHtml(o.date);
+  const card = (id, tab, label, value, sub, level) =>
+    `<button type="button" class="ov-card ${level || ""}" id="${id}" data-goto="${tab}"><span class="muted">${label}</span><strong>${value}</strong><span class="sub">${sub}</span></button>`;
+  const cards = [
+    card("ov-bookings", "bookings", `${dayLabel}: bookings`, n(b.confirmed), `${n(b.covers)} covers of ${n(b.seating_capacity)} seats · ${n(b.cancelled)} cancelled`),
+    card("ov-orders", "orders", `${dayLabel}: orders placed`, n(o.orders.placed), `${n(o.orders.by_status.cancelled)} cancelled · ${n(o.orders.by_status.completed)} completed`),
+    card("ov-awaiting", "orders", "Awaiting acceptance (now)", n(live.awaiting_acceptance),
+         o.oldest_awaiting_acceptance_minutes === null ? "None waiting" : `Oldest waiting ${n(o.oldest_awaiting_acceptance_minutes)} min`,
+         n(live.awaiting_acceptance) ? "warn" : ""),
+    card("ov-kitchen", "orders", "In the kitchen (now)", n(live.in_kitchen), "Accepted or preparing"),
+    card("ov-ready", "orders", "Ready for collection (now)", n(live.ready_for_collection), "Waiting to be collected"),
+    card("ov-support", "support", "Open support cases", n(sup.open), `${n(sup.unassigned)} unassigned`, n(sup.open) ? "warn" : ""),
+    card("ov-priority", "support", "Urgent / high priority", `${n(sup.urgent)} / ${n(sup.high)}`, "Open cases", n(sup.urgent) ? "alert" : n(sup.high) ? "warn" : ""),
+    card("ov-stock", "inventory", "Low / out of stock", `${inv.low.length} / ${inv.out.length}`, `${n(inv.tracked_items)} item${n(inv.tracked_items) === 1 ? "" : "s"} tracked`,
+         inv.out.length ? "alert" : inv.low.length ? "warn" : ""),
+    card("ov-handoffs", "conversations", "Customers waiting for staff", n(o.open_handoffs), "Open handoffs", n(o.open_handoffs) ? "warn" : ""),
+  ].join("");
+  const attention = o.attention.length
+    ? `<ul class="ov-attention" id="ov-attention">${o.attention.map(a => `<li class="${a.severity === "high" ? "high" : ""}">${escapeHtml(a.summary)}</li>`).join("")}</ul>`
+    : `<p class="muted" id="ov-attention-empty">Nothing needs attention right now.</p>`;
+  const stockList = (inv.out.concat(inv.low)).length
+    ? `<ul>${inv.out.map(i => `<li><strong>Out:</strong> ${escapeHtml(i.name)} (${escapeHtml(i.recorded_quantity)})</li>`).join("")}${
+        inv.low.map(i => `<li>Low: ${escapeHtml(i.name)} — ${escapeHtml(i.recorded_quantity)}, minimum ${escapeHtml(i.minimum_level)}</li>`).join("")}</ul>`
+    : `<p class="muted">No low or out-of-stock items.</p>`;
+  const outlook = `<table class="ov-outlook" id="ov-outlook"><thead><tr><th>Day</th><th>Bookings</th><th>Covers</th><th>% of seats (whole day)</th></tr></thead><tbody>${
+    o.booking_outlook.map(d => `<tr><td>${escapeHtml(d.weekday)} ${escapeHtml(d.date)}</td><td>${n(d.bookings)}</td><td>${n(d.covers)}</td><td>${d.percent_of_daily_capacity === null ? "—" : n(d.percent_of_daily_capacity) + "%"}</td></tr>`).join("")}</tbody></table>`;
+  const activity = o.activity.length
+    ? `<ul id="ov-activity">${o.activity.map(a => `<li>${escapeHtml(formatUtcTimestamp(a.at))} — ${escapeHtml(a.summary)}${a.reference ? ` <span class="muted">(${escapeHtml(a.reference)})</span>` : ""}</li>`).join("")}</ul>`
+    : `<p class="muted" id="ov-activity-empty">No recorded activity on this day.</p>`;
+  body.innerHTML = `
+    <div class="ov-grid">${cards}</div>
+    <div class="ov-columns">
+      <div>
+        <div class="ov-section"><h3>Needs attention (now)</h3>${attention}</div>
+        <div class="ov-section"><h3>Stock alerts</h3>${stockList}</div>
+        <div class="ov-section"><h3>Bookings — next 7 days from ${escapeHtml(o.date)}</h3>${outlook}</div>
+      </div>
+      <div>
+        <div class="ov-section ov-assistant"><h3>Ask the operations assistant</h3>
+          <p class="muted">Answers come only from your records, split into facts, missing information and recommendations.
+            It is read-only: it can't change bookings, orders, stock or messages.</p>
+          <textarea id="ov-ask-text" maxlength="1000" aria-label="Question for the operations assistant" placeholder="e.g. What needs my attention today?"></textarea>
+          <div class="ov-toolbar" style="margin:8px 0 0"><button type="button" class="primary" id="ov-ask">Ask</button></div>
+          <div id="ov-answer" aria-live="polite"></div></div>
+        <div class="ov-section"><h3>Activity on ${escapeHtml(o.date)}</h3>${activity}</div>
+      </div>
+    </div>
+    <p class="muted" id="ov-not-available">${o.not_available.map(escapeHtml).join(" ")} Times are UK time; “now” figures are live, the rest are for the chosen day.</p>`;
+  body.querySelectorAll("[data-goto]").forEach(el => el.addEventListener("click", () => setActiveTab(el.dataset.goto)));
+  document.getElementById("ov-ask").addEventListener("click", askManagerAssistant);
+}
+
+async function askManagerAssistant() {
+  const question = document.getElementById("ov-ask-text").value.trim();
+  const answer = document.getElementById("ov-answer");
+  if (!question) { answer.innerHTML = `<div class="error-banner">Type a question first.</div>`; return; }
+  const button = document.getElementById("ov-ask");
+  button.disabled = true;
+  answer.innerHTML = `<p class="muted" aria-busy="true">Checking your records…</p>`;
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${overviewState.restaurantId}/operations/assistant`, { method: "POST", body: JSON.stringify({ question }) });
+  } catch (err) {
+    if (err.message === "unauthorized") return;
+    button.disabled = false;
+    answer.innerHTML = `<div class="error-banner">Could not reach the server. Nothing was changed.</div>`;
+    return;
+  }
+  button.disabled = false;
+  if (!response.ok) { answer.innerHTML = `<div class="error-banner">${escapeHtml(await describeError(response, "The assistant couldn't answer. Nothing was changed."))}</div>`; return; }
+  const result = await response.json();
+  answer.innerHTML = `<div class="ov-reply" id="ov-reply">${escapeHtml(result.reply)}</div>`;
 }
 
 // ---------------------------------------------------------------
