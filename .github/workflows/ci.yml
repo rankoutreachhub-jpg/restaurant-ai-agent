@@ -54,13 +54,24 @@ jobs:
 
       # tests/test_db_backup.py restores backups into the PostgreSQL 16 service;
       # pg_dump/pg_restore must match its major version (a newer client writes
-      # settings PostgreSQL 16 doesn't have). backend/ops/db_backup.py picks
-      # /usr/lib/postgresql/16/bin automatically once these are installed.
-      - name: Install PostgreSQL 16 client tools and GnuPG for the backup tests
+      # settings PostgreSQL 16 doesn't have). The runner image's own client may
+      # be newer and its archive may not carry version 16, so the tests use the
+      # tools from the same postgres:16-alpine image as the service, through
+      # PG_BIN_DIR (see backend/ops/db_backup.py). Host network reaches the
+      # service; same paths and the runner's own uid keep files writable.
+      - name: Provide PostgreSQL 16 client tools for the backup tests
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client-16 gnupg
-          /usr/lib/postgresql/16/bin/pg_dump --version
+          mkdir -p "$RUNNER_TEMP/pg16bin"
+          for tool in pg_dump pg_restore; do
+            printf '%s\n' '#!/bin/sh' \
+              "exec docker run --rm --network host --user \"\$(id -u):\$(id -g)\" -v /tmp:/tmp -v \"\$RUNNER_TEMP:\$RUNNER_TEMP\" -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGCONNECT_TIMEOUT postgres:16-alpine $tool \"\$@\"" \
+              > "$RUNNER_TEMP/pg16bin/$tool"
+            chmod +x "$RUNNER_TEMP/pg16bin/$tool"
+          done
+          echo "PG_BIN_DIR=$RUNNER_TEMP/pg16bin" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/pg16bin/pg_dump" --version
+          "$RUNNER_TEMP/pg16bin/pg_restore" --version
+          gpg --version | head -1
 
       - name: Install Chromium for the browser tests
         working-directory: backend
