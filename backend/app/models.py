@@ -12,7 +12,7 @@ by restaurant_id. This is the "future-proofing" the user asked for.
 
 from datetime import datetime
 
-from sqlalchemy import Column, Index, Integer, String, Float, Boolean, ForeignKey, Text, Date, Time, DateTime, UniqueConstraint, false, text
+from sqlalchemy import BigInteger, Column, Index, Integer, String, Float, Boolean, ForeignKey, Text, Date, Time, DateTime, UniqueConstraint, false, text, true
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -66,6 +66,9 @@ class MenuItem(Base):
     description = Column(Text, nullable=True)
     price = Column(Float, nullable=False)
     dietary_tags = Column(String, nullable=True)   # e.g. "vegetarian, gluten-free"
+    # Receptionist Task 14: set by staff ("available" / "sold_out"). The AI
+    # says a sold-out item can't be had and place_order refuses it.
+    availability = Column(String(20), nullable=False, default="available", server_default="available")
 
     restaurant = relationship("Restaurant", back_populates="menu_items")
 
@@ -949,3 +952,97 @@ class SupportCaseEvent(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     case = relationship("SupportCase", back_populates="events")
+
+
+# --- Inventory (Receptionist Task 14; see app/inventory.py) -------------------
+#
+# Quantities are whole numbers of MILLIONTHS of the item's unit
+# ("*_micro"), so arithmetic is exact on SQLite and PostgreSQL alike
+# (2.5 kg = 2_500_000). Units: kg, g, litre, ml, piece.
+
+class InventoryItem(Base):
+    __tablename__ = "inventory_items"
+    __table_args__ = (
+        Index("uq_inventory_items_restaurant_sku", "restaurant_id", "sku", unique=True,
+              sqlite_where=text("sku IS NOT NULL"), postgresql_where=text("sku IS NOT NULL")),
+        Index("ix_inventory_items_restaurant_active", "restaurant_id", "is_active"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    category = Column(String(100), nullable=False)
+    sku = Column(String(64), nullable=True)
+    unit = Column(String(10), nullable=False)
+    quantity_micro = Column(BigInteger, nullable=False, default=0, server_default="0")
+    min_threshold_micro = Column(BigInteger, nullable=False, default=0, server_default="0")
+    max_threshold_micro = Column(BigInteger, nullable=True)
+    cost_per_unit = Column(Float, nullable=True)                # GBP per one `unit`, when known
+    supplier_name = Column(String(200), nullable=True)
+    supplier_contact = Column(String(320), nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True, server_default=true())
+    # None (stock fine) / "low" / "out": the level staff were last alerted
+    # about. Cleared when stock goes back above the threshold (re-arms).
+    alert_level = Column(String(10), nullable=True)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class StockMovement(Base):
+    """Append-only: never updated or deleted. A mistake is undone with a
+    'reversal' movement that points at it (at most one per movement)."""
+    __tablename__ = "stock_movements"
+    __table_args__ = (
+        UniqueConstraint("order_id", "inventory_item_id", "movement_type",
+                         name="uq_stock_movements_order_item_type"),
+        UniqueConstraint("reverses_movement_id", name="uq_stock_movements_reverses"),
+        Index("ix_stock_movements_restaurant_created", "restaurant_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False)
+    inventory_item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=False, index=True)
+    movement_type = Column(String(20), nullable=False)   # received|adjustment|wastage|correction|usage|reversal
+    quantity_delta_micro = Column(BigInteger, nullable=False)  # signed, in the item's unit
+    entered_quantity = Column(String(40), nullable=False)      # exactly as entered, e.g. "1.5"
+    entered_unit = Column(String(10), nullable=False)
+    balance_after_micro = Column(BigInteger, nullable=False)
+    reason = Column(String(500), nullable=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True)
+    purchase_reference = Column(String(100), nullable=True)
+    reverses_movement_id = Column(Integer, ForeignKey("stock_movements.id"), nullable=True)
+    actor_type = Column(String(30), nullable=False)
+    actor_admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class RecipeIngredient(Base):
+    """How much of one inventory item ONE portion of a menu item uses —
+    entered by staff, never guessed. A menu item without rows has no recipe:
+    its stock use is recorded as unavailable."""
+    __tablename__ = "recipe_ingredients"
+    __table_args__ = (UniqueConstraint("menu_item_id", "inventory_item_id", name="uq_recipe_menu_item_ingredient"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    menu_item_id = Column(Integer, ForeignKey("menu_items.id", ondelete="CASCADE"), nullable=False, index=True)
+    inventory_item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=False, index=True)
+    quantity_micro = Column(BigInteger, nullable=False)          # in the inventory item's unit
+    entered_quantity = Column(String(40), nullable=False)
+    entered_unit = Column(String(10), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class OrderStockDeduction(Base):
+    """One row per order whose ingredients were deducted — the primary key
+    makes deduction happen at most once, however often it is retried."""
+    __tablename__ = "order_stock_deductions"
+
+    order_id = Column(Integer, ForeignKey("orders.id"), primary_key=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    status = Column(String(20), nullable=False)                   # deducted | restored
+    unmapped_items = Column(Text, nullable=True)                  # JSON list of item names with no recipe
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    restored_at = Column(DateTime, nullable=True)

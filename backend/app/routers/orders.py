@@ -20,7 +20,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session, selectinload
 
-from .. import models, orders, schemas
+from .. import inventory, models, orders, schemas
 from ..audit import record_audit_event
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
@@ -98,5 +98,6 @@ def change_order_status(
     db.commit()
     if event.to_status in orders.CUSTOMER_UPDATE_STATUSES:
         background_tasks.add_task(orders.notify_customer_task, event.id)
+    inventory.schedule_alerts(background_tasks, getattr(event, "stock_alerts", []))  # Task 14
     db.expire_all()
     return _out(_order_or_404(db, restaurant_id, order_id))

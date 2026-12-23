@@ -55,6 +55,14 @@ ORDERS_MANAGE = "orders.manage"
 # only — kitchen staff, waiters and accountants don't get them.
 SUPPORT_VIEW = "support.view"
 SUPPORT_MANAGE = "support.manage"
+# Inventory (Receptionist Task 14): inventory.view reads stock, movements and
+# recipes and uses the read-only inventory assistant; inventory.stock records
+# stock movements (received, wastage, adjustment, count correction, reversal)
+# and marks menu items available / sold out; inventory.manage creates and
+# edits inventory items (thresholds, costs, suppliers) and recipes.
+INVENTORY_VIEW = "inventory.view"
+INVENTORY_STOCK = "inventory.stock"
+INVENTORY_MANAGE = "inventory.manage"
 BILLING_VIEW = "billing.view"
 BILLING_MANAGE = "billing.manage"
 
@@ -64,6 +72,7 @@ ALL_PERMISSIONS = frozenset({
     CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE,
     ORDERS_VIEW, ORDERS_MANAGE,
     SUPPORT_VIEW, SUPPORT_MANAGE,
+    INVENTORY_VIEW, INVENTORY_STOCK, INVENTORY_MANAGE,
     BILLING_VIEW, BILLING_MANAGE,
 })
 
@@ -76,15 +85,16 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         RESTAURANT_VIEW, RESTAURANT_MANAGE,
         BOOKINGS_VIEW, BOOKINGS_MANAGE,
         CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE, ORDERS_VIEW, ORDERS_MANAGE,
-        SUPPORT_VIEW, SUPPORT_MANAGE, BILLING_VIEW,
+        SUPPORT_VIEW, SUPPORT_MANAGE, INVENTORY_VIEW, INVENTORY_STOCK, INVENTORY_MANAGE, BILLING_VIEW,
     }),
     FRONT_DESK: frozenset({
         RESTAURANT_VIEW, BOOKINGS_VIEW, BOOKINGS_MANAGE, CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE,
         ORDERS_VIEW, ORDERS_MANAGE, SUPPORT_VIEW, SUPPORT_MANAGE,
     }),
-    KITCHEN_STAFF: frozenset({RESTAURANT_VIEW, BOOKINGS_VIEW, ORDERS_VIEW, ORDERS_MANAGE}),
+    KITCHEN_STAFF: frozenset({RESTAURANT_VIEW, BOOKINGS_VIEW, ORDERS_VIEW, ORDERS_MANAGE,
+                              INVENTORY_VIEW, INVENTORY_STOCK}),
     WAITER: frozenset({RESTAURANT_VIEW, BOOKINGS_VIEW, ORDERS_VIEW, ORDERS_MANAGE}),
-    ACCOUNTANT: frozenset({RESTAURANT_VIEW, BILLING_VIEW}),
+    ACCOUNTANT: frozenset({RESTAURANT_VIEW, BILLING_VIEW, INVENTORY_VIEW}),
 }
 
 assert set(ROLE_PERMISSIONS) == set(RESTAURANT_ROLES)

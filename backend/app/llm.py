@@ -244,7 +244,8 @@ _ORDER_RULE = """   Food orders (collection only — no delivery): you can take 
    customer pays the restaurant when collecting; never say an order is paid. After it is
    placed, give the order reference and say it has been received and the kitchen will
    confirm it. Never say an order is accepted, being prepared or ready unless
-   check_order_status says so, and never promise a time.
+   check_order_status says so, and never promise a time. Items marked SOLD OUT or MAY BE
+   UNAVAILABLE on the MENU can't be ordered — say so and never offer them.
 """
 
 # Receptionist Task 13: customers check their support case (status and staff

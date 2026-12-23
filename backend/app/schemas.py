@@ -8,7 +8,7 @@ import re
 from datetime import date as date_type, datetime, time as time_type
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, EmailStr, Field, field_validator, model_validator
 from typing import Annotated, List, Literal, Optional
 
 from . import restaurant_time
@@ -1006,3 +1006,173 @@ class SupportPriorityChange(BaseModel):
 class SupportMessageIn(BaseModel):
     kind: Literal["staff_reply", "internal_note"]
     body: str = Field(..., min_length=1, max_length=4000)
+
+
+# --- Inventory (Receptionist Task 14) ------------------------------------------------
+# Quantities travel as decimal STRINGS ("2.5") so they are exact; numbers
+# sent by a client are accepted and turned into strings before validation.
+
+def _number_to_str(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return repr(value) if isinstance(value, float) else str(value)
+    return value
+
+
+Quantity = Annotated[str, BeforeValidator(_number_to_str), Field(min_length=1, max_length=40)]
+# Optional OUTSIDE the length constraint, so an explicit null is accepted.
+OptionalQuantity = Optional[Annotated[str, BeforeValidator(_number_to_str), Field(max_length=40)]]
+OptionalCost = Optional[Annotated[str, BeforeValidator(_number_to_str), Field(max_length=20)]]
+
+
+class InventoryItemOut(BaseModel):
+    id: int
+    name: str
+    category: str
+    sku: Optional[str] = None
+    unit: str
+    unit_label: str
+    quantity: str
+    min_threshold: str
+    max_threshold: Optional[str] = None
+    cost_per_unit: Optional[float] = None
+    supplier_name: Optional[str] = None
+    supplier_contact: Optional[str] = None
+    is_active: bool
+    level: Optional[str] = None            # None | "low" | "out"
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class InventoryItemCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    category: str = Field(min_length=1, max_length=100)
+    sku: Optional[str] = Field(default=None, max_length=64)
+    unit: str = Field(min_length=1, max_length=20)
+    opening_quantity: OptionalQuantity = None
+    min_threshold: OptionalQuantity = None
+    max_threshold: OptionalQuantity = None
+    cost_per_unit: OptionalCost = None
+    supplier_name: Optional[str] = Field(default=None, max_length=200)
+    supplier_contact: Optional[str] = Field(default=None, max_length=320)
+
+
+class InventoryItemUpdate(BaseModel):
+    expected_version: int
+    name: Optional[str] = Field(default=None, max_length=200)
+    category: Optional[str] = Field(default=None, max_length=100)
+    sku: Optional[str] = Field(default=None, max_length=64)
+    unit: Optional[str] = Field(default=None, max_length=20)
+    min_threshold: OptionalQuantity = None
+    max_threshold: OptionalQuantity = None
+    cost_per_unit: OptionalCost = None
+    supplier_name: Optional[str] = Field(default=None, max_length=200)
+    supplier_contact: Optional[str] = Field(default=None, max_length=320)
+    is_active: Optional[bool] = None
+
+
+class StockMovementIn(BaseModel):
+    movement_type: Literal["received", "wastage", "adjustment", "correction"]
+    quantity: Quantity
+    unit: Optional[str] = Field(default=None, max_length=20)
+    reason: Optional[str] = Field(default=None, max_length=500)
+    purchase_reference: Optional[str] = Field(default=None, max_length=100)
+    expected_version: Optional[int] = None
+    from_assistant: bool = False            # recorded in the audit log only
+
+
+class StockReversalIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class StockMovementOut(BaseModel):
+    id: int
+    inventory_item_id: int
+    item_name: str
+    unit_label: str
+    movement_type: str
+    movement_label: str
+    change: str                              # signed, in the item's unit, e.g. "-0.25"
+    entered_quantity: str
+    entered_unit: str
+    balance_after: str
+    reason: Optional[str] = None
+    order_id: Optional[int] = None
+    purchase_reference: Optional[str] = None
+    reverses_movement_id: Optional[int] = None
+    reversed_by_movement_id: Optional[int] = None
+    actor_label: str
+    created_at: datetime
+
+
+class RecipeLineIn(BaseModel):
+    inventory_item_id: int
+    quantity: Quantity
+    unit: Optional[str] = Field(default=None, max_length=20)
+
+
+class RecipeIn(BaseModel):
+    ingredients: List[RecipeLineIn] = Field(default_factory=list, max_length=30)
+
+
+class RecipeLineOut(BaseModel):
+    inventory_item_id: int
+    item_name: str
+    quantity: str
+    unit: str
+    per_portion_in_item_unit: str
+    item_unit: str
+
+
+class MenuStockOut(BaseModel):
+    menu_item_id: int
+    name: str
+    category: str
+    availability: str                         # staff setting: available | sold_out
+    effective: str                            # available | sold_out | uncertain
+    reason: Optional[str] = None
+    portions_in_stock: Optional[int] = None   # None = no recipe (stock use unknown)
+    recipe: List[RecipeLineOut]
+
+
+class MenuAvailabilityIn(BaseModel):
+    availability: Literal["available", "sold_out"]
+
+
+class InventorySummaryOut(BaseModel):
+    active_items: int
+    low: int
+    out: int
+    can_view: bool
+    can_record_stock: bool
+    can_manage: bool
+
+
+class OrderDeductionOut(BaseModel):
+    order_id: int
+    status: str
+    unmapped_items: List[str]
+    created_at: datetime
+    restored_at: Optional[datetime] = None
+
+
+class InventoryAssistantIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+
+
+class InventoryProposalOut(BaseModel):
+    inventory_item_id: int
+    item_name: str
+    movement_type: str
+    quantity: str
+    unit: str
+    reason: Optional[str] = None
+    purchase_reference: Optional[str] = None
+    expected_version: int
+
+
+class InventoryAssistantOut(BaseModel):
+    reply: str
+    proposals: List[InventoryProposalOut]

@@ -175,13 +175,25 @@ def build_restaurant_context(db: Session, restaurant_id: int) -> str:
     categories = {}
     for item in menu_items:
         categories.setdefault(item.category, []).append(item)
+    # Receptionist Task 14: staff-marked sold-out items, and items whose
+    # recipe ingredients are recorded as out of stock, are flagged so the
+    # assistant never offers them as available. Unflagged items carry no
+    # stock promise either (rule 3: never make up availability).
+    from .inventory import menu_availability
+    availability = menu_availability(db, restaurant_id) if menu_items else {}
 
     for category, items in categories.items():
         lines.append(f"  {category}:")
         for item in items:
             tag_str = f" [{item.dietary_tags}]" if item.dietary_tags else ""
             desc_str = f" - {item.description}" if item.description else ""
-            lines.append(f"    - {item.name}: £{item.price:.2f}{desc_str}{tag_str}")
+            state = availability.get(item.id)
+            stock_str = ""
+            if state is not None and state.status == "sold_out":
+                stock_str = " [SOLD OUT today — not available; can't be ordered]"
+            elif state is not None and state.status == "uncertain":
+                stock_str = " [MAY BE UNAVAILABLE — ingredients out of stock; don't promise it; can't be ordered]"
+            lines.append(f"    - {item.name}: £{item.price:.2f}{desc_str}{tag_str}{stock_str}")
 
     # --- FAQs ---
     lines.append("\nFREQUENTLY ASKED QUESTIONS:")

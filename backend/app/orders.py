@@ -39,7 +39,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import email_client, models, whatsapp_client
+from . import email_client, inventory, models, whatsapp_client
 from . import staff_booking_notifications as sbn
 from .database import SessionLocal
 
@@ -171,6 +171,13 @@ def make_order_tool_handler(
                 resolved.append((matches[0], quantity, _one_line(line.get("instructions"), 200) or None))
         if unknown:
             return reject("Not on the menu: " + ", ".join(unknown) + ". Only items on the menu can be ordered.")
+        # Receptionist Task 14: sold-out items (and items whose ingredients are
+        # recorded as out of stock) can't be ordered; never offer them.
+        state = inventory.menu_availability(db, restaurant.id)
+        unavailable = [m.name for m, _, _ in resolved if state.get(m.id) and state[m.id].status != inventory.AVAILABLE]
+        if unavailable:
+            return reject("Not available to order right now: " + ", ".join(unavailable)
+                          + ". Don't offer these items; nothing has been ordered.")
         if ambiguous:
             return reject("More than one menu item is called " + ", ".join(ambiguous) + "; say which category.")
         if sum(q for _, q, _ in resolved) > MAX_TOTAL_ITEMS:
@@ -273,8 +280,13 @@ def change_status(db: Session, restaurant_id: int, order_id: int, to_status: str
     event = models.OrderStatusEvent(order_id=order_id, from_status=expected_status, to_status=to_status,
                                     actor_type=actor_type, actor_admin_user_id=actor_admin_user_id)
     db.add(event)
+    # Receptionist Task 14: ingredient deduction on acceptance (exactly once)
+    # and restoration on cancel-before-cooking, in this same transaction.
+    stock_alerts = inventory.on_order_status_change(db, order_id, expected_status, to_status,
+                                                    actor_type, actor_admin_user_id)
     db.commit()
     db.refresh(event)
+    event.stock_alerts = stock_alerts
     logger.info("Order status changed (order_id=%s restaurant_id=%s %s->%s)",
                 order_id, restaurant_id, expected_status, to_status)
     return event

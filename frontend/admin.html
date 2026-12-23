@@ -360,6 +360,49 @@
   .window-note.open { background: #e3f5e6; color: #1e6b32; }
   .window-note.closed { background: #fff2d6; color: #8a6300; }
   @media (max-width: 900px) { .support-layout { grid-template-columns: 1fr; } }
+
+  /* --- Inventory (Receptionist Task 14) --- */
+  .inv-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .inv-card { background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    border: none; text-align: left; font: inherit; cursor: pointer; min-height: 44px; }
+  .inv-card strong { display: block; font-size: 22px; }
+  .inv-card.low strong { color: #8a6300; }
+  .inv-card.out strong { color: #b00020; }
+  .inv-views { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .inv-views button, .inv-toolbar button, .inv-row-actions button, .inv-form button, .inv-proposal button {
+    min-height: 38px; padding: 7px 12px; font-size: 13px; border-radius: 6px; border: 1px solid #ddd; background: #fff; cursor: pointer; }
+  .inv-views button.active, .inv-toolbar button.primary, .inv-form button.primary, .inv-proposal button.primary {
+    background: #7a2e2e; border-color: #7a2e2e; color: #fff; }
+  .inv-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .inv-toolbar input, .inv-toolbar select, .inv-form input, .inv-form select, .inv-form textarea, .inv-assistant textarea {
+    padding: 7px 10px; border: 1px solid #ddd; border-radius: 6px; font: inherit; font-size: 13px; min-height: 36px; box-sizing: border-box; }
+  .inv-toolbar input[type="search"] { flex: 1 1 200px; }
+  .inv-list { display: grid; gap: 8px; }
+  .inv-row { background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: center;
+    font-size: 13px; overflow-wrap: anywhere; border-left: 5px solid #6b8fb5; }
+  .inv-row.level-low { border-left-color: #c58a00; }
+  .inv-row.level-out { border-left-color: #b00020; }
+  .inv-row.inactive { opacity: 0.6; }
+  .inv-row .qty { font-size: 16px; font-weight: 700; }
+  .inv-row-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  .inv-form { background: #fff; border-radius: 8px; padding: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); margin-bottom: 12px; }
+  .inv-form h3 { margin: 0 0 10px; font-size: 15px; }
+  .inv-form .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .inv-form label { display: grid; gap: 4px; font-size: 12.5px; color: #444; }
+  .inv-form .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .inv-recipe-line { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; margin-bottom: 6px; }
+  .inv-assistant textarea { width: 100%; min-height: 70px; }
+  .inv-reply { background: #fff; border-radius: 8px; padding: 12px; margin-top: 10px; white-space: pre-wrap; font-size: 13.5px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06); overflow-wrap: anywhere; }
+  .inv-proposal { background: #fff8e1; border: 1px dashed #e0c25a; border-radius: 8px; padding: 10px 12px; margin-top: 8px; font-size: 13px; }
+  .inv-proposal .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  @media (max-width: 700px) {
+    .inv-row { grid-template-columns: 1fr 1fr; }
+    .inv-row .name-cell { grid-column: 1 / -1; }
+    .inv-row-actions { grid-column: 1 / -1; justify-content: flex-start; }
+    .inv-recipe-line { grid-template-columns: 1fr 1fr; }
+  }
   @media (max-width: 600px) {
     .msg { max-width: 92%; }
     .handoff-actions button { flex: 1 1 auto; }
@@ -455,6 +498,7 @@
     <button data-tab="bookings">Bookings</button>
     <button data-tab="orders">Orders<span class="count" id="orders-count" hidden></span></button>
     <button data-tab="support">Support<span class="count" id="support-count" hidden></span></button>
+    <button data-tab="inventory">Inventory<span class="count" id="inventory-count" hidden></span></button>
     <button data-tab="conversations">Conversations<span class="count" id="handoff-count" hidden></span></button>
     <button data-tab="widget">Widget</button>
     <button data-tab="subscription">Subscription</button>
@@ -471,6 +515,7 @@
     <div class="panel" id="panel-bookings"></div>
     <div class="panel" id="panel-orders"></div>
     <div class="panel" id="panel-support"></div>
+    <div class="panel" id="panel-inventory"></div>
     <div class="panel" id="panel-conversations"></div>
     <div class="panel" id="panel-widget"></div>
     <div class="panel" id="panel-subscription"></div>
@@ -614,6 +659,8 @@ function signOut(message) {
   updateOrdersCount(0);
   updateSupportCount(0);
   supportState = null;
+  updateInventoryCount(0);
+  inventoryState = null;
   localStorage.removeItem("adminApiKey");
   document.getElementById("app-view").style.display = "none";
   document.getElementById("login-view").style.display = "flex";
@@ -679,11 +726,12 @@ async function enterApp() {
   select.onchange = () => {
     currentRestaurantId = Number(select.value); loadActiveTab();
     refreshHandoffCount(currentRestaurantId); refreshOrdersCount(currentRestaurantId);
-    refreshSupportCount(currentRestaurantId);
+    refreshSupportCount(currentRestaurantId); refreshInventoryCount(currentRestaurantId);
   };
   refreshHandoffCount(currentRestaurantId);
   refreshOrdersCount(currentRestaurantId);
   refreshSupportCount(currentRestaurantId);
+  refreshInventoryCount(currentRestaurantId);
 
   // Returning here from a Paddle checkout started by startAdminPaddleCheckout
   // (see that function's successUrl) -- land on the Subscription tab with
@@ -725,6 +773,7 @@ const TAB_LOADERS = {
   bookings: loadBookingsTab,
   orders: loadOrdersTab,
   support: loadSupportTab,
+  inventory: loadInventoryTab,
   conversations: loadConversationsTab,
   widget: loadWidgetTab,
   subscription: loadSubscriptionTab,
@@ -1864,6 +1913,540 @@ async function supportChange(caseId, action, payload, control) {
   if (action === "messages" && payload.kind === "staff_reply") {
     setTimeout(() => { if (supportState && supportState.selectedId === caseId) openSupportCase(caseId, { keepNotice: true }); }, 1500);
   }
+}
+
+// ---------------------------------------------------------------
+// Inventory (Receptionist Task 14)
+// ---------------------------------------------------------------
+// /admin/restaurant/{id}/inventory/... through the shared api() helper
+// (session cookie + CSRF, or API key; a 401 signs out). Every staff- or
+// AI-written value is rendered only via escapeHtml(); ids go through
+// Number(); controls are wired with addEventListener. What the member of
+// staff may do comes from the server (summary.can_record_stock /
+// can_manage) and the server re-checks every change (403/409 shown).
+// Quantities are sent as the exact text typed. The AI assistant never
+// changes anything: its proposals are applied only when staff press
+// Confirm, through the same stock movement endpoint as the form.
+
+const INV_UNITS = { kg: ["kg", "g"], g: ["g", "kg"], litre: ["litre", "ml"], ml: ["ml", "litre"], piece: ["piece"] };
+const INV_UNIT_LABELS = { kg: "kg", g: "g", litre: "litre", ml: "ml", piece: "pieces" };
+const INV_MOVEMENT_LABELS = { received: "Received (delivery)", wastage: "Wastage", adjustment: "Adjustment (+/-)",
+                              correction: "Stock count (set quantity)" };
+const INV_LEVEL_LABELS = { low: "Low", out: "Out of stock" };
+let inventoryState = null;   // { restaurantId, view, q, level, category, showInactive, summary, items, panel }
+
+function updateInventoryCount(count) {
+  const badge = document.getElementById("inventory-count");
+  if (!badge) return;
+  const n = Number(count) || 0;
+  badge.hidden = n === 0;
+  badge.textContent = n ? String(n) : "";
+  badge.setAttribute("aria-label", n ? `${n} inventory item${n === 1 ? "" : "s"} low or out of stock` : "");
+}
+
+async function refreshInventoryCount(restaurantId) {
+  updateInventoryCount(0);
+  if (!restaurantId) return;
+  try {
+    const response = await api(`/admin/restaurant/${restaurantId}/inventory/summary`);
+    if (restaurantId !== currentRestaurantId || !response.ok) return;
+    const s = await response.json();
+    updateInventoryCount(Number(s.low) + Number(s.out));
+  } catch (err) { /* signed out / offline: no badge */ }
+}
+
+function showInventoryNotice(kind, message) {
+  const notice = document.getElementById("inventory-notice");
+  if (!notice) return;
+  notice.innerHTML = message
+    ? `<div class="${kind === "error" ? "error-banner" : "notice-banner"}">${escapeHtml(message)}</div>` : "";
+}
+
+function invLevelPill(level) {
+  if (!level) return `<span class="status-pill on">OK</span>`;
+  return `<span class="status-pill ${level === "out" ? "critical" : "warn"} inv-level">${escapeHtml(INV_LEVEL_LABELS[level] || level)}</span>`;
+}
+
+async function invRequest(path, options) {
+  // -> {ok, status, body} ; network failure -> {ok:false, status:0}
+  try {
+    const response = await api(`/admin/restaurant/${inventoryState.restaurantId}/inventory${path}`, options);
+    let body = null;
+    try { body = await response.json(); } catch (e) { body = null; }
+    return { ok: response.ok, status: response.status, body };
+  } catch (err) {
+    if (err.message === "unauthorized") return { ok: false, status: 401, body: null };
+    return { ok: false, status: 0, body: null };
+  }
+}
+
+function invErrorText(result, fallback) {
+  if (result.status === 0) return "Could not reach the server. Nothing was changed — please try again.";
+  if (result.status === 403) return "Your role at this restaurant can't do that.";
+  const detail = result.body && result.body.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail) && detail[0] && detail[0].msg) return String(detail[0].msg);
+  return fallback;
+}
+
+async function loadInventoryTab() {
+  const panel = document.getElementById("panel-inventory");
+  if (!currentRestaurantId) { panel.innerHTML = "<p class='muted'>No restaurant selected.</p>"; return; }
+  if (!inventoryState || inventoryState.restaurantId !== currentRestaurantId) {
+    inventoryState = { restaurantId: currentRestaurantId, view: "stock", q: "", level: "", category: "",
+                       showInactive: false, summary: null, items: [] };
+  }
+  panel.innerHTML = `<div id="inventory-notice" role="status" aria-live="polite"></div>
+    <div id="inventory-body" aria-busy="true"><p class="muted">Loading inventory…</p></div>`;
+  const result = await invRequest("/summary");
+  if (result.status === 401 || inventoryState.restaurantId !== currentRestaurantId) return;
+  const body = document.getElementById("inventory-body");
+  body.removeAttribute("aria-busy");
+  if (result.status === 403) {
+    body.innerHTML = `<p class="muted" id="inventory-no-access">Your role at this restaurant can't view inventory.</p>`;
+    updateInventoryCount(0);
+    return;
+  }
+  if (!result.ok) {
+    body.innerHTML = `<div class="error-banner">${escapeHtml(invErrorText(result, "Could not load inventory."))}</div>`;
+    return;
+  }
+  inventoryState.summary = result.body;
+  renderInventoryShell();
+}
+
+function renderInventoryShell() {
+  const s = inventoryState, sum = s.summary;
+  updateInventoryCount(Number(sum.low) + Number(sum.out));
+  const views = [["stock", "Stock"], ["history", "History"], ["menu", "Menu & recipes"], ["assistant", "Ask AI"]];
+  document.getElementById("inventory-body").innerHTML = `
+    <div class="inv-cards">
+      <button type="button" class="inv-card" data-level=""><span class="muted">Active items</span><strong id="inv-active">${Number(sum.active_items)}</strong></button>
+      <button type="button" class="inv-card low" data-level="low"><span class="muted">Running low</span><strong id="inv-low">${Number(sum.low)}</strong></button>
+      <button type="button" class="inv-card out" data-level="out"><span class="muted">Out of stock</span><strong id="inv-out">${Number(sum.out)}</strong></button>
+    </div>
+    <div class="inv-views" role="group" aria-label="Inventory views">
+      ${views.map(([k, v]) => `<button type="button" data-view="${k}" class="${s.view === k ? "active" : ""}">${v}</button>`).join("")}
+    </div>
+    <div id="inventory-view"></div>`;
+  document.querySelectorAll("#inventory-body [data-view]").forEach(b => b.addEventListener("click", () => {
+    s.view = b.dataset.view; showInventoryNotice("", ""); renderInventoryShell();
+  }));
+  document.querySelectorAll("#inventory-body .inv-card").forEach(b => b.addEventListener("click", () => {
+    s.view = "stock"; s.level = b.dataset.level; renderInventoryShell();
+  }));
+  ({ stock: renderInventoryStock, history: renderInventoryHistory, menu: renderInventoryMenu,
+     assistant: renderInventoryAssistant })[s.view]();
+}
+
+async function refreshInventorySummary() {
+  const result = await invRequest("/summary");
+  if (!result.ok || !inventoryState) return;
+  inventoryState.summary = result.body;
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(Number(v)); };
+  set("inv-active", result.body.active_items); set("inv-low", result.body.low); set("inv-out", result.body.out);
+  updateInventoryCount(Number(result.body.low) + Number(result.body.out));
+}
+
+// --- Stock view ---------------------------------------------------------------
+
+async function renderInventoryStock() {
+  const s = inventoryState, view = document.getElementById("inventory-view");
+  view.innerHTML = `
+    <div class="inv-toolbar">
+      <input type="search" id="inv-search" placeholder="Search name, SKU or supplier" aria-label="Search inventory" value="${escapeHtml(s.q)}">
+      <select id="inv-level" aria-label="Stock level">
+        <option value="">All levels</option>
+        <option value="attention" ${s.level === "attention" ? "selected" : ""}>Low or out</option>
+        <option value="low" ${s.level === "low" ? "selected" : ""}>Low</option>
+        <option value="out" ${s.level === "out" ? "selected" : ""}>Out of stock</option>
+        <option value="ok" ${s.level === "ok" ? "selected" : ""}>OK</option>
+      </select>
+      <select id="inv-category" aria-label="Category"><option value="">All categories</option></select>
+      <label class="muted"><input type="checkbox" id="inv-inactive" ${s.showInactive ? "checked" : ""}> Show inactive</label>
+      ${s.summary.can_manage ? `<button type="button" class="primary" id="inv-add">Add item</button>` : ""}
+    </div>
+    <div id="inv-form-slot"></div>
+    <div id="inv-items" class="inv-list" aria-busy="true"><p class="muted">Loading stock…</p></div>`;
+  let timer = null;
+  document.getElementById("inv-search").addEventListener("input", (e) => {
+    clearTimeout(timer); timer = setTimeout(() => { s.q = e.target.value; loadInventoryItems(); }, 250);
+  });
+  document.getElementById("inv-level").addEventListener("change", (e) => { s.level = e.target.value; loadInventoryItems(); });
+  document.getElementById("inv-category").addEventListener("change", (e) => { s.category = e.target.value; loadInventoryItems(); });
+  document.getElementById("inv-inactive").addEventListener("change", (e) => { s.showInactive = e.target.checked; loadInventoryItems(); });
+  const add = document.getElementById("inv-add");
+  if (add) add.addEventListener("click", () => openInventoryItemForm(null));
+  await loadInventoryItems();
+}
+
+async function loadInventoryItems() {
+  const s = inventoryState;
+  const list = document.getElementById("inv-items");
+  if (!list) return;
+  const params = new URLSearchParams();
+  if (s.q.trim()) params.set("q", s.q.trim());
+  if (s.level) params.set("level", s.level);
+  if (s.category) params.set("category", s.category);
+  if (s.showInactive) params.set("include_inactive", "true");
+  list.setAttribute("aria-busy", "true");
+  const [result, all] = await Promise.all([invRequest(`/items?${params}`), invRequest("/items?include_inactive=true")]);
+  if (result.status === 401 || document.getElementById("inv-items") !== list) return;
+  list.removeAttribute("aria-busy");
+  if (!result.ok) {
+    list.innerHTML = `<div class="error-banner">${escapeHtml(invErrorText(result, "Could not load stock."))}</div>`;
+    return;
+  }
+  if (all.ok) {
+    s.items = all.body;
+    const select = document.getElementById("inv-category");
+    const categories = [...new Set(all.body.map(i => i.category))].sort();
+    select.innerHTML = `<option value="">All categories</option>` + categories.map(c =>
+      `<option value="${escapeHtml(c)}" ${c === s.category ? "selected" : ""}>${escapeHtml(c)}</option>`).join("");
+  }
+  const items = result.body;
+  if (!items.length) {
+    const filtered = s.q || s.level || s.category;
+    list.innerHTML = `<p class="muted" id="inv-empty">${filtered ? "No inventory items match these filters."
+      : "No inventory items yet." + (s.summary.can_manage ? " Use “Add item” to start tracking stock." : "")}</p>`;
+    return;
+  }
+  list.innerHTML = items.map(i => `
+    <div class="inv-row level-${escapeHtml(i.level || "ok")} ${i.is_active ? "" : "inactive"}" data-item-id="${Number(i.id)}">
+      <div class="name-cell"><strong>${escapeHtml(i.name)}</strong>${i.is_active ? "" : " <span class='muted'>(inactive)</span>"}
+        <div class="muted">${escapeHtml(i.category)}${i.sku ? " · SKU " + escapeHtml(i.sku) : ""}${i.supplier_name ? " · " + escapeHtml(i.supplier_name) : ""}</div></div>
+      <div><span class="qty">${escapeHtml(i.quantity)}</span> ${escapeHtml(i.unit_label)}
+        <div class="muted">min ${escapeHtml(i.min_threshold)}${i.max_threshold !== null ? " · max " + escapeHtml(i.max_threshold) : ""}</div></div>
+      <div>${i.is_active ? invLevelPill(i.level) : ""}${Number(i.quantity) < 0 ? " <span class='muted'>Count this item</span>" : ""}
+        ${i.cost_per_unit !== null ? `<div class="muted">£${escapeHtml(String(i.cost_per_unit))} per ${escapeHtml(i.unit === "piece" ? "piece" : i.unit)}</div>` : ""}</div>
+      <div class="inv-row-actions">
+        ${s.summary.can_record_stock && i.is_active ? `<button type="button" data-act="stock">Record stock</button>` : ""}
+        ${s.summary.can_manage ? `<button type="button" data-act="edit">Edit</button>` : ""}
+        <button type="button" data-act="history">History</button>
+      </div>
+    </div>`).join("");
+  list.querySelectorAll(".inv-row").forEach(row => {
+    const item = items.find(i => Number(i.id) === Number(row.dataset.itemId));
+    row.querySelectorAll("[data-act]").forEach(b => b.addEventListener("click", () => {
+      if (b.dataset.act === "stock") openStockForm(item);
+      else if (b.dataset.act === "edit") openInventoryItemForm(item);
+      else { inventoryState.view = "history"; inventoryState.historyItem = Number(item.id); renderInventoryShell(); }
+    }));
+  });
+}
+
+function invField(label, id, value, attrs = "") {
+  return `<label>${escapeHtml(label)}<input id="${id}" value="${escapeHtml(value === null || value === undefined ? "" : value)}" ${attrs}></label>`;
+}
+
+function openInventoryItemForm(item) {
+  const slot = document.getElementById("inv-form-slot");
+  const editing = Boolean(item);
+  slot.innerHTML = `<form class="inv-form" id="inv-item-form" novalidate>
+      <h3>${editing ? "Edit " + escapeHtml(item.name) : "Add inventory item"}</h3>
+      <div class="grid">
+        ${invField("Name", "inv-f-name", editing ? item.name : "", "required maxlength='200'")}
+        ${invField("Category", "inv-f-category", editing ? item.category : "", "required maxlength='100' placeholder='e.g. Dry goods'")}
+        ${invField("SKU / reference (optional)", "inv-f-sku", editing ? item.sku : "", "maxlength='64'")}
+        <label>Unit<select id="inv-f-unit" ${editing ? "disabled" : ""}>${Object.entries(INV_UNIT_LABELS).map(([k, v]) =>
+          `<option value="${k}" ${editing && item.unit === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+        ${editing ? "" : invField("Opening stock (optional)", "inv-f-opening", "", "inputmode='decimal'")}
+        ${invField("Low-stock level (minimum)", "inv-f-min", editing ? item.min_threshold : "0", "inputmode='decimal'")}
+        ${invField("Maximum level (optional)", "inv-f-max", editing ? item.max_threshold : "", "inputmode='decimal'")}
+        ${invField("Cost per unit £ (optional)", "inv-f-cost", editing ? item.cost_per_unit : "", "inputmode='decimal'")}
+        ${invField("Supplier (optional)", "inv-f-supplier", editing ? item.supplier_name : "", "maxlength='200'")}
+        ${invField("Supplier contact (optional)", "inv-f-contact", editing ? item.supplier_contact : "", "maxlength='320'")}
+        ${editing ? `<label><span>Status</span><select id="inv-f-active"><option value="true" ${item.is_active ? "selected" : ""}>Active</option>
+          <option value="false" ${item.is_active ? "" : "selected"}>Inactive (stop tracking; history is kept)</option></select></label>` : ""}
+      </div>
+      <div class="actions"><button type="submit" class="primary" id="inv-f-save">${editing ? "Save changes" : "Add item"}</button>
+        <button type="button" id="inv-f-cancel">Cancel</button></div>
+    </form>`;
+  document.getElementById("inv-f-cancel").addEventListener("click", () => { slot.innerHTML = ""; });
+  document.getElementById("inv-item-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ""; };
+    const payload = { name: val("inv-f-name"), category: val("inv-f-category"), sku: val("inv-f-sku") || null,
+                      min_threshold: val("inv-f-min") || "0", max_threshold: val("inv-f-max") || null,
+                      cost_per_unit: val("inv-f-cost") || null, supplier_name: val("inv-f-supplier") || null,
+                      supplier_contact: val("inv-f-contact") || null };
+    if (!payload.name || !payload.category) { showInventoryNotice("error", "Name and category are required."); return; }
+    if (editing) { payload.expected_version = Number(item.version); payload.is_active = val("inv-f-active") === "true"; }
+    else { payload.unit = val("inv-f-unit"); payload.opening_quantity = val("inv-f-opening") || null; }
+    const button = document.getElementById("inv-f-save");
+    button.disabled = true;
+    const result = await invRequest(editing ? `/items/${Number(item.id)}` : "/items",
+                                    { method: editing ? "PATCH" : "POST", body: JSON.stringify(payload) });
+    if (result.status === 401) return;
+    button.disabled = false;
+    if (!result.ok) { showInventoryNotice("error", invErrorText(result, "Could not save this item.")); return; }
+    slot.innerHTML = "";
+    showInventoryNotice("success", editing ? `${result.body.name} updated.` : `${result.body.name} added.`);
+    await Promise.all([loadInventoryItems(), refreshInventorySummary()]);
+  });
+  document.getElementById("inv-f-name").focus();
+}
+
+function openStockForm(item) {
+  const slot = document.getElementById("inv-form-slot");
+  const units = INV_UNITS[item.unit] || [item.unit];
+  slot.innerHTML = `<form class="inv-form" id="inv-stock-form" novalidate>
+      <h3>Record stock — ${escapeHtml(item.name)} <span class="muted">(recorded: ${escapeHtml(item.quantity)} ${escapeHtml(item.unit_label)})</span></h3>
+      <div class="grid">
+        <label>What happened<select id="inv-s-type">${Object.entries(INV_MOVEMENT_LABELS).map(([k, v]) =>
+          `<option value="${k}">${escapeHtml(v)}</option>`).join("")}</select></label>
+        <label><span id="inv-s-qty-label">Quantity</span><input id="inv-s-qty" inputmode="decimal" required></label>
+        <label>Unit<select id="inv-s-unit">${units.map(u => `<option value="${u}">${INV_UNIT_LABELS[u]}</option>`).join("")}</select></label>
+        <label>Reason / note<input id="inv-s-reason" maxlength="500" placeholder="Required except for deliveries"></label>
+        <label id="inv-s-ref-wrap">Invoice / delivery reference (optional)<input id="inv-s-ref" maxlength="100"></label>
+      </div>
+      <p class="muted" id="inv-s-help"></p>
+      <div class="actions"><button type="submit" class="primary" id="inv-s-save">Record</button>
+        <button type="button" id="inv-s-cancel">Cancel</button></div>
+    </form>`;
+  const help = {
+    received: "Adds the delivered quantity to the recorded stock.",
+    wastage: "Removes stock that was thrown away or spoiled. Stock can't go below zero.",
+    adjustment: "Adds (e.g. 2) or removes (e.g. -2) stock, with a reason. Stock can't go below zero.",
+    correction: "Enter what you counted; it replaces the recorded quantity. The difference is kept in the history.",
+  };
+  const typeSelect = document.getElementById("inv-s-type");
+  const sync = () => {
+    document.getElementById("inv-s-help").textContent = help[typeSelect.value];
+    document.getElementById("inv-s-ref-wrap").hidden = typeSelect.value !== "received";
+    document.getElementById("inv-s-qty-label").textContent = typeSelect.value === "correction" ? "Counted quantity" : "Quantity";
+  };
+  typeSelect.addEventListener("change", sync);
+  sync();
+  document.getElementById("inv-s-cancel").addEventListener("click", () => { slot.innerHTML = ""; });
+  document.getElementById("inv-stock-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const type = typeSelect.value;
+    const quantity = document.getElementById("inv-s-qty").value.trim();
+    const reason = document.getElementById("inv-s-reason").value.trim();
+    if (!quantity) { showInventoryNotice("error", "Enter a quantity."); return; }
+    if (type !== "received" && !reason) { showInventoryNotice("error", "Please give a reason."); return; }
+    const payload = { movement_type: type, quantity, unit: document.getElementById("inv-s-unit").value,
+                      reason: reason || null, purchase_reference: type === "received" ? (document.getElementById("inv-s-ref").value.trim() || null) : null,
+                      expected_version: type === "correction" ? Number(item.version) : null };
+    const button = document.getElementById("inv-s-save");
+    button.disabled = true;
+    const result = await invRequest(`/items/${Number(item.id)}/movements`, { method: "POST", body: JSON.stringify(payload) });
+    if (result.status === 401) return;
+    button.disabled = false;
+    if (!result.ok) { showInventoryNotice("error", invErrorText(result, "Could not record this.")); if (result.status === 409) loadInventoryItems(); return; }
+    slot.innerHTML = "";
+    showInventoryNotice("success", `${result.body.movement_label}: ${result.body.change} ${result.body.unit_label} of ${result.body.item_name}. Now ${result.body.balance_after} ${result.body.unit_label}.`);
+    await Promise.all([loadInventoryItems(), refreshInventorySummary()]);
+  });
+  document.getElementById("inv-s-qty").focus();
+}
+
+// --- History view -------------------------------------------------------------
+
+async function renderInventoryHistory() {
+  const s = inventoryState, view = document.getElementById("inventory-view");
+  if (!s.items.length) { const all = await invRequest("/items?include_inactive=true"); if (all.ok) s.items = all.body; }
+  view.innerHTML = `
+    <div class="inv-toolbar">
+      <select id="inv-h-item" aria-label="Item"><option value="">All items</option>${s.items.map(i =>
+        `<option value="${Number(i.id)}" ${Number(i.id) === s.historyItem ? "selected" : ""}>${escapeHtml(i.name)}</option>`).join("")}</select>
+      <select id="inv-h-type" aria-label="Movement type"><option value="">All movements</option>
+        ${["received", "wastage", "adjustment", "correction", "usage", "reversal"].map(t =>
+          `<option value="${t}" ${s.historyType === t ? "selected" : ""}>${escapeHtml({ received: "Received", wastage: "Wastage", adjustment: "Adjustment",
+             correction: "Stock count", usage: "Used by orders", reversal: "Reversals" }[t])}</option>`).join("")}</select>
+      <select id="inv-h-days" aria-label="Period">${[7, 30, 90, 365].map(d =>
+        `<option value="${d}" ${Number(s.historyDays || 30) === d ? "selected" : ""}>Last ${d} days</option>`).join("")}</select>
+    </div>
+    <div id="inv-history" class="inv-list" aria-busy="true"><p class="muted">Loading history…</p></div>
+    <details id="inv-deductions" style="margin-top:12px"><summary>Orders and stock (last 7 days)</summary><div id="inv-deductions-body" class="muted">Loading…</div></details>`;
+  document.getElementById("inv-h-item").addEventListener("change", (e) => { s.historyItem = e.target.value ? Number(e.target.value) : null; loadInventoryHistory(); });
+  document.getElementById("inv-h-type").addEventListener("change", (e) => { s.historyType = e.target.value; loadInventoryHistory(); });
+  document.getElementById("inv-h-days").addEventListener("change", (e) => { s.historyDays = Number(e.target.value); loadInventoryHistory(); });
+  await loadInventoryHistory();
+  const ded = await invRequest("/order-deductions");
+  const box = document.getElementById("inv-deductions-body");
+  if (!box) return;
+  box.innerHTML = !ded.ok ? "Could not load order deductions." : !ded.body.length ? "No orders have been accepted in the last 7 days."
+    : `<ul>${ded.body.map(d => `<li>Order #${Number(d.order_id)} — ${d.status === "restored" ? "cancelled before cooking, stock put back" : "ingredients deducted"}${
+        d.unmapped_items.length ? ` · <strong>stock use unknown (no recipe):</strong> ${escapeHtml(d.unmapped_items.join(", "))}` : ""}</li>`).join("")}</ul>`;
+}
+
+async function loadInventoryHistory() {
+  const s = inventoryState, list = document.getElementById("inv-history");
+  if (!list) return;
+  const params = new URLSearchParams({ days: String(s.historyDays || 30) });
+  if (s.historyItem) params.set("item_id", String(s.historyItem));
+  if (s.historyType) params.set("movement_type", s.historyType);
+  list.setAttribute("aria-busy", "true");
+  const result = await invRequest(`/movements?${params}`);
+  if (result.status === 401 || document.getElementById("inv-history") !== list) return;
+  list.removeAttribute("aria-busy");
+  if (!result.ok) { list.innerHTML = `<div class="error-banner">${escapeHtml(invErrorText(result, "Could not load history."))}</div>`; return; }
+  if (!result.body.length) { list.innerHTML = `<p class="muted" id="inv-history-empty">No stock movements in this period.</p>`; return; }
+  list.innerHTML = result.body.map(m => `
+    <div class="inv-row" data-movement-id="${Number(m.id)}">
+      <div class="name-cell"><strong>${escapeHtml(m.item_name)}</strong> · ${escapeHtml(m.movement_label)}
+        <div class="muted">${escapeHtml(formatUtcTimestamp(m.created_at))} · ${escapeHtml(m.actor_label)}${m.order_id ? ` · Order #${Number(m.order_id)}` : ""}${m.purchase_reference ? " · Ref " + escapeHtml(m.purchase_reference) : ""}</div>
+        ${m.reason ? `<div>${escapeHtml(m.reason)}</div>` : ""}</div>
+      <div><span class="qty">${escapeHtml(m.change)}</span> ${escapeHtml(m.unit_label)}</div>
+      <div class="muted">Balance ${escapeHtml(m.balance_after)} ${escapeHtml(m.unit_label)}${m.reversed_by_movement_id ? "<br>Reversed" : ""}${m.reverses_movement_id ? `<br>Undoes #${Number(m.reverses_movement_id)}` : ""}</div>
+      <div class="inv-row-actions">${inventoryState.summary.can_record_stock && m.movement_type !== "reversal" && !m.reversed_by_movement_id
+        ? `<button type="button" data-reverse="${Number(m.id)}">Reverse</button>` : ""}</div>
+    </div>`).join("");
+  list.querySelectorAll("[data-reverse]").forEach(b => b.addEventListener("click", async () => {
+    const reason = window.prompt("Why are you reversing this movement? (kept in the history)");
+    if (reason === null) return;
+    if (!reason.trim()) { showInventoryNotice("error", "Please give a reason."); return; }
+    b.disabled = true;
+    const result = await invRequest(`/movements/${Number(b.dataset.reverse)}/reverse`, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
+    if (result.status === 401) return;
+    if (!result.ok) { b.disabled = false; showInventoryNotice("error", invErrorText(result, "Could not reverse this movement.")); return; }
+    showInventoryNotice("success", `Reversed: ${result.body.change} ${result.body.unit_label} of ${result.body.item_name}.`);
+    await Promise.all([loadInventoryHistory(), refreshInventorySummary()]);
+  }));
+}
+
+// --- Menu & recipes view ------------------------------------------------------
+
+async function renderInventoryMenu() {
+  const s = inventoryState, view = document.getElementById("inventory-view");
+  view.innerHTML = `<p class="muted">Sold-out items are never offered by the AI receptionist and can't be ordered online.
+      Recipes are optional: with one, accepting an order deducts its ingredients; without one, stock use is recorded as unknown.</p>
+    <div id="inv-recipe-slot"></div>
+    <div id="inv-menu" class="inv-list" aria-busy="true"><p class="muted">Loading menu…</p></div>`;
+  const [menu, items] = await Promise.all([invRequest("/menu"), invRequest("/items")]);
+  const list = document.getElementById("inv-menu");
+  if (menu.status === 401 || !list) return;
+  list.removeAttribute("aria-busy");
+  if (!menu.ok) { list.innerHTML = `<div class="error-banner">${escapeHtml(invErrorText(menu, "Could not load the menu."))}</div>`; return; }
+  if (items.ok) s.activeItems = items.body;
+  if (!menu.body.length) { list.innerHTML = `<p class="muted" id="inv-menu-empty">No menu items yet. Add them on the Menu tab.</p>`; return; }
+  list.innerHTML = menu.body.map(m => {
+    const effective = m.effective === "sold_out" ? `<span class="status-pill critical inv-avail">Sold out</span>`
+      : m.effective === "uncertain" ? `<span class="status-pill warn inv-avail">May be unavailable</span>` : `<span class="status-pill on inv-avail">Available</span>`;
+    const recipe = m.recipe.length ? m.recipe.map(r => `${escapeHtml(r.quantity)} ${escapeHtml(INV_UNIT_LABELS[r.unit] || r.unit)} ${escapeHtml(r.item_name)}`).join(", ")
+      : "<em>No recipe — stock use unknown</em>";
+    return `<div class="inv-row" data-menu-id="${Number(m.menu_item_id)}">
+      <div class="name-cell"><strong>${escapeHtml(m.name)}</strong> <span class="muted">${escapeHtml(m.category)}</span>
+        <div class="muted">${recipe}</div>${m.reason ? `<div class="muted">${escapeHtml(m.reason)}</div>` : ""}</div>
+      <div>${effective}</div>
+      <div class="muted">${m.portions_in_stock === null ? "" : `Stock covers ${Number(m.portions_in_stock)} portion${Number(m.portions_in_stock) === 1 ? "" : "s"}`}</div>
+      <div class="inv-row-actions">
+        ${s.summary.can_record_stock ? (m.availability === "sold_out"
+          ? `<button type="button" data-avail="available">Mark available</button>` : `<button type="button" data-avail="sold_out">Mark sold out</button>`) : ""}
+        ${s.summary.can_manage ? `<button type="button" data-recipe="1">${m.recipe.length ? "Edit recipe" : "Add recipe"}</button>` : ""}
+      </div></div>`;
+  }).join("");
+  list.querySelectorAll(".inv-row").forEach(row => {
+    const m = menu.body.find(x => Number(x.menu_item_id) === Number(row.dataset.menuId));
+    row.querySelectorAll("[data-avail]").forEach(b => b.addEventListener("click", async () => {
+      b.disabled = true;
+      const result = await invRequest(`/menu/${Number(m.menu_item_id)}/availability`, { method: "POST", body: JSON.stringify({ availability: b.dataset.avail }) });
+      if (result.status === 401) return;
+      if (!result.ok) { b.disabled = false; showInventoryNotice("error", invErrorText(result, "Could not change availability.")); return; }
+      showInventoryNotice("success", `${result.body.name} is now ${result.body.availability === "sold_out" ? "sold out" : "available"}.`);
+      renderInventoryMenu();
+    }));
+    row.querySelectorAll("[data-recipe]").forEach(b => b.addEventListener("click", () => openRecipeForm(m)));
+  });
+}
+
+function openRecipeForm(m) {
+  const slot = document.getElementById("inv-recipe-slot");
+  const items = inventoryState.activeItems || [];
+  if (!items.length) { showInventoryNotice("error", "Add inventory items first, then build the recipe from them."); return; }
+  const lineHtml = (line) => {
+    const current = items.find(i => Number(i.id) === Number(line.inventory_item_id)) || items[0];
+    return `<div class="inv-recipe-line">
+      <select class="r-item" aria-label="Ingredient">${items.map(i => `<option value="${Number(i.id)}" ${Number(i.id) === Number(current.id) ? "selected" : ""}>${escapeHtml(i.name)}</option>`).join("")}</select>
+      <input class="r-qty" inputmode="decimal" aria-label="Quantity per portion" placeholder="Per portion" value="${escapeHtml(line.quantity || "")}">
+      <select class="r-unit" aria-label="Unit">${(INV_UNITS[current.unit] || [current.unit]).map(u => `<option value="${u}" ${u === line.unit ? "selected" : ""}>${INV_UNIT_LABELS[u]}</option>`).join("")}</select>
+      <button type="button" class="r-remove" aria-label="Remove ingredient">Remove</button></div>`;
+  };
+  slot.innerHTML = `<form class="inv-form" id="inv-recipe-form" novalidate>
+      <h3>Recipe — ${escapeHtml(m.name)} <span class="muted">(per portion)</span></h3>
+      <div id="inv-recipe-lines">${m.recipe.map(lineHtml).join("")}</div>
+      <p class="muted">Enter only quantities you know. Leaving the recipe empty means stock use stays unknown for this dish.</p>
+      <div class="actions"><button type="button" id="inv-r-add">Add ingredient</button>
+        <button type="submit" class="primary" id="inv-r-save">Save recipe</button><button type="button" id="inv-r-cancel">Cancel</button></div>
+    </form>`;
+  const lines = document.getElementById("inv-recipe-lines");
+  const wire = (row) => {
+    row.querySelector(".r-remove").addEventListener("click", () => row.remove());
+    row.querySelector(".r-item").addEventListener("change", (e) => {
+      const item = items.find(i => Number(i.id) === Number(e.target.value));
+      row.querySelector(".r-unit").innerHTML = (INV_UNITS[item.unit] || [item.unit]).map(u => `<option value="${u}">${INV_UNIT_LABELS[u]}</option>`).join("");
+    });
+  };
+  lines.querySelectorAll(".inv-recipe-line").forEach(wire);
+  document.getElementById("inv-r-add").addEventListener("click", () => {
+    lines.insertAdjacentHTML("beforeend", lineHtml({}));
+    wire(lines.lastElementChild);
+  });
+  document.getElementById("inv-r-cancel").addEventListener("click", () => { slot.innerHTML = ""; });
+  document.getElementById("inv-recipe-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const ingredients = [...lines.querySelectorAll(".inv-recipe-line")].map(row => ({
+      inventory_item_id: Number(row.querySelector(".r-item").value), quantity: row.querySelector(".r-qty").value.trim(),
+      unit: row.querySelector(".r-unit").value }));
+    if (ingredients.some(i => !i.quantity)) { showInventoryNotice("error", "Enter a quantity for every ingredient, or remove it."); return; }
+    const button = document.getElementById("inv-r-save");
+    button.disabled = true;
+    const result = await invRequest(`/menu/${Number(m.menu_item_id)}/recipe`, { method: "PUT", body: JSON.stringify({ ingredients }) });
+    if (result.status === 401) return;
+    button.disabled = false;
+    if (!result.ok) { showInventoryNotice("error", invErrorText(result, "Could not save this recipe.")); return; }
+    slot.innerHTML = "";
+    showInventoryNotice("success", `Recipe for ${result.body.name} saved. It applies to orders accepted from now on.`);
+    renderInventoryMenu();
+  });
+}
+
+// --- AI assistant view --------------------------------------------------------
+
+function renderInventoryAssistant() {
+  const view = document.getElementById("inventory-view");
+  view.innerHTML = `<div class="inv-assistant">
+      <p class="muted">Ask about this restaurant's recorded stock — e.g. “What's running low?”, “What came in this week?”,
+        “What did orders use yesterday?”. Answers come only from your inventory records. The assistant never changes stock
+        or orders anything${inventoryState.summary.can_record_stock ? "; anything it proposes is recorded only when you press Confirm" : ""}.</p>
+      <textarea id="inv-ask-text" maxlength="1000" aria-label="Question for the inventory assistant" placeholder="Ask about your stock"></textarea>
+      <div class="inv-toolbar" style="margin-top:8px"><button type="button" class="primary" id="inv-ask">Ask</button></div>
+      <div id="inv-answer" aria-live="polite"></div></div>`;
+  document.getElementById("inv-ask").addEventListener("click", askInventoryAssistant);
+}
+
+async function askInventoryAssistant() {
+  const question = document.getElementById("inv-ask-text").value.trim();
+  const answer = document.getElementById("inv-answer");
+  if (!question) { showInventoryNotice("error", "Type a question first."); return; }
+  const button = document.getElementById("inv-ask");
+  button.disabled = true;
+  answer.innerHTML = `<p class="muted" aria-busy="true">Checking your inventory…</p>`;
+  const result = await invRequest("/assistant", { method: "POST", body: JSON.stringify({ question }) });
+  if (result.status === 401) return;
+  button.disabled = false;
+  if (!result.ok) { answer.innerHTML = `<div class="error-banner">${escapeHtml(invErrorText(result, "The assistant couldn't answer. Nothing was changed."))}</div>`; return; }
+  const proposals = result.body.proposals || [];
+  answer.innerHTML = `<div class="inv-reply" id="inv-reply">${escapeHtml(result.body.reply)}</div>` + proposals.map((p, n) => `
+    <div class="inv-proposal" data-proposal="${n}"><strong>Proposed — not recorded yet:</strong>
+      ${escapeHtml({ received: "Received", wastage: "Wastage", adjustment: "Adjustment" }[p.movement_type] || p.movement_type)}
+      ${escapeHtml(p.quantity)} ${escapeHtml(INV_UNIT_LABELS[p.unit] || p.unit)} of ${escapeHtml(p.item_name)}${p.reason ? " — " + escapeHtml(p.reason) : ""}
+      <div class="actions"><button type="button" class="primary" data-confirm="${n}">Confirm and record</button><button type="button" data-dismiss="${n}">Dismiss</button></div></div>`).join("");
+  answer.querySelectorAll("[data-dismiss]").forEach(b => b.addEventListener("click", () => b.closest(".inv-proposal").remove()));
+  answer.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", async () => {
+    const p = proposals[Number(b.dataset.confirm)];
+    b.disabled = true;
+    const r = await invRequest(`/items/${Number(p.inventory_item_id)}/movements`, { method: "POST", body: JSON.stringify({
+      movement_type: p.movement_type, quantity: p.quantity, unit: p.unit, reason: p.reason,
+      purchase_reference: p.purchase_reference, from_assistant: true }) });
+    if (r.status === 401) return;
+    const box = b.closest(".inv-proposal");
+    if (!r.ok) { b.disabled = false; showInventoryNotice("error", invErrorText(r, "Could not record this.")); return; }
+    box.innerHTML = `<strong>Recorded:</strong> ${escapeHtml(r.body.movement_label)} ${escapeHtml(r.body.change)} ${escapeHtml(r.body.unit_label)} of ${escapeHtml(r.body.item_name)}. Now ${escapeHtml(r.body.balance_after)} ${escapeHtml(r.body.unit_label)}.`;
+    refreshInventorySummary();
+  }));
 }
 
 // ---------------------------------------------------------------
