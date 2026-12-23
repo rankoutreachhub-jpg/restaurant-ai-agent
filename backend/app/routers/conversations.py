@@ -18,10 +18,10 @@ separate, future concern (see README, "Conversation persistence").
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from .. import models, schemas
+from .. import models, schemas, support
 from ..audit import record_audit_event
 from ..auth import AdminIdentity, get_current_admin
 from ..authz import require_restaurant_access
@@ -116,6 +116,7 @@ def list_conversation_messages(
 def resolve_handoff(
     restaurant_id: int,
     conversation_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: AdminIdentity = Depends(get_current_admin),
 ):
@@ -134,5 +135,14 @@ def resolve_handoff(
             details={"conversation_id": conversation.id},
         )
         db.commit()
+        # Receptionist Task 13: the linked support case is resolved the same
+        # way as from the Support inbox (history + customer update).
+        case = support.open_case_for(db, conversation.id)
+        if case is not None and support.RESOLVED in support.TRANSITIONS.get(case.status, ()):
+            try:
+                for message_id in support.change_status(db, case, support.RESOLVED, case.version, current_admin):
+                    background_tasks.add_task(support.deliver_message_task, message_id)
+            except support.CaseConflict:
+                pass                       # changed meanwhile in the Support inbox; nothing to undo
         db.refresh(conversation)
     return conversation

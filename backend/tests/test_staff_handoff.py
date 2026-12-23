@@ -139,7 +139,9 @@ def test_widget_handoff_flags_conversation_and_emails_verified_staff(
     assert conv.handoff_requested_at is not None and conv.handoff_count == 1
     assert conv.handoff_email_status == "sent"
     # The model was told staff WERE notified (email scheduled).
+    case = db.query(models.SupportCase).filter_by(conversation_id=conv.id).one()   # Task 13
     assert gemini.tool_results == [{"status": "handed_off", "staff_alerted": "email",
+                                    "support_reference": f"SC-{case.id}",
                                     "what_to_tell_the_customer": staff_handoff._SAY_EMAIL}]
     # One email, to the verified owner only, with no customer content.
     assert [e["to"] for e in outbox] == [owner]
@@ -403,11 +405,13 @@ def test_handoff_call_without_a_handoff_handler_is_rejected(monkeypatch):
     assert gemini.tool_results == [{"status": "rejected", "reason": "Unknown tool requested."}]
 
 
-def test_whatsapp_never_offers_the_handoff_tool():
-    """Regression guard: WhatsApp processing passes no handoff handler."""
+def test_whatsapp_now_offers_the_handoff_tool():
+    """Task 4 deliberately left WhatsApp without a handoff; Receptionist Task 13
+    added it (with support cases), so the WhatsApp prompt no longer promises
+    a follow-up nobody receives. Behaviour: tests/test_support_cases.py."""
     import inspect
     from app import whatsapp_processing
-    assert "handoff_tool_handler" not in inspect.getsource(whatsapp_processing)
+    assert "handoff_tool_handler=make_handoff_tool_handler(" in inspect.getsource(whatsapp_processing)
 
 
 # --- Admin visibility, RBAC and tenant isolation ---

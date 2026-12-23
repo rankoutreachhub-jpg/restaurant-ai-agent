@@ -174,7 +174,7 @@ def test_booking_off_still_allows_a_staff_handoff(client, monkeypatch, admin_hea
     key = _widget_key(client, admin_headers, second_restaurant, booking_enabled=False)
     gemini = FakeGemini(monkeypatch)
     client.post(f"/widget/{key}/chat", json={"message": "I have a complaint"})
-    assert gemini.declared() == {"request_staff_handoff"}
+    assert gemini.declared() == {"request_staff_handoff", "check_support_case"}   # Task 13 adds the lookup
     assert DISABLED_RULE_START in gemini.prompt
 
 

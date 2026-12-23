@@ -312,6 +312,54 @@
   .order-actions button:disabled { opacity: 0.6; cursor: default; }
   .status-pill.order-new { background: #fde2e2; color: #b00020; }
   @media (max-width: 900px) { .order-board { grid-template-columns: 1fr; } }
+
+  /* --- Support inbox (Receptionist Task 13) --- */
+  .support-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .support-filters input, .support-filters select {
+    padding: 7px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; min-height: 36px;
+  }
+  .support-filters input[type="search"] { flex: 1 1 220px; }
+  .support-groups { display: inline-flex; border: 1px solid #ddd; border-radius: 6px; overflow: hidden; }
+  .support-groups button { border: none; background: #fff; padding: 8px 12px; font-size: 13px; cursor: pointer; min-height: 36px; }
+  .support-groups button.active { background: #7a2e2e; color: #fff; }
+  .support-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; align-items: start; }
+  .support-list { display: grid; gap: 8px; }
+  .support-item {
+    text-align: left; width: 100%; background: #fff; border: 1px solid #eee; border-left: 5px solid #bbb;
+    border-radius: 8px; padding: 10px; cursor: pointer; font: inherit; font-size: 13px; overflow-wrap: anywhere;
+  }
+  .support-item.selected { outline: 2px solid #7a2e2e; }
+  .support-item.priority-urgent { border-left-color: #b00020; }
+  .support-item.priority-high { border-left-color: #c58a00; }
+  .support-item.priority-normal { border-left-color: #6b8fb5; }
+  .support-item .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .support-item .subject { margin: 4px 0; font-weight: 600; }
+  .support-item .muted { font-size: 12px; }
+  .support-detail { background: #fff; border-radius: 8px; padding: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); overflow-wrap: anywhere; }
+  .support-detail h2 { font-size: 15px; margin: 0 0 6px; }
+  .support-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 4px 14px; font-size: 12.5px; color: #555; margin: 8px 0 12px; }
+  .support-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .support-controls select, .support-controls button, .support-compose button {
+    min-height: 38px; padding: 7px 12px; font-size: 13px; border-radius: 6px; border: 1px solid #ddd; background: #fff; cursor: pointer;
+  }
+  .support-controls button.primary, .support-compose button.primary { background: #7a2e2e; border-color: #7a2e2e; color: #fff; }
+  .support-controls button:disabled, .support-compose button:disabled { opacity: 0.6; cursor: default; }
+  .support-thread { display: grid; gap: 8px; margin: 10px 0; }
+  .support-msg { border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: pre-wrap; max-width: 92%; }
+  .support-msg .meta { display: block; font-size: 11px; color: #666; margin-top: 4px; white-space: normal; }
+  .support-msg.customer { background: #f0f0f0; }
+  .support-msg.staff_reply { background: #f6ecec; margin-left: auto; }
+  .support-msg.customer_update { background: #eef5ee; margin-left: auto; }
+  .support-msg.internal_note { background: #fff8e1; border: 1px dashed #e0c25a; margin-left: auto; }
+  .support-msg .note-label { display: block; font-size: 11px; font-weight: 700; color: #8a6300; margin-bottom: 4px; }
+  .support-compose textarea { width: 100%; min-height: 80px; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; font: inherit; font-size: 13px; box-sizing: border-box; }
+  .support-compose .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .support-detail details { margin-top: 12px; font-size: 13px; }
+  .support-detail details ul { padding-left: 18px; margin: 6px 0; }
+  .window-note { font-size: 12px; padding: 6px 10px; border-radius: 6px; margin-bottom: 10px; }
+  .window-note.open { background: #e3f5e6; color: #1e6b32; }
+  .window-note.closed { background: #fff2d6; color: #8a6300; }
+  @media (max-width: 900px) { .support-layout { grid-template-columns: 1fr; } }
   @media (max-width: 600px) {
     .msg { max-width: 92%; }
     .handoff-actions button { flex: 1 1 auto; }
@@ -406,6 +454,7 @@
     <button data-tab="faqs">FAQs</button>
     <button data-tab="bookings">Bookings</button>
     <button data-tab="orders">Orders<span class="count" id="orders-count" hidden></span></button>
+    <button data-tab="support">Support<span class="count" id="support-count" hidden></span></button>
     <button data-tab="conversations">Conversations<span class="count" id="handoff-count" hidden></span></button>
     <button data-tab="widget">Widget</button>
     <button data-tab="subscription">Subscription</button>
@@ -421,6 +470,7 @@
     <div class="panel" id="panel-faqs"></div>
     <div class="panel" id="panel-bookings"></div>
     <div class="panel" id="panel-orders"></div>
+    <div class="panel" id="panel-support"></div>
     <div class="panel" id="panel-conversations"></div>
     <div class="panel" id="panel-widget"></div>
     <div class="panel" id="panel-subscription"></div>
@@ -562,6 +612,8 @@ function signOut(message) {
   updateHandoffCount(0);
   stopOrdersRefresh();
   updateOrdersCount(0);
+  updateSupportCount(0);
+  supportState = null;
   localStorage.removeItem("adminApiKey");
   document.getElementById("app-view").style.display = "none";
   document.getElementById("login-view").style.display = "flex";
@@ -627,9 +679,11 @@ async function enterApp() {
   select.onchange = () => {
     currentRestaurantId = Number(select.value); loadActiveTab();
     refreshHandoffCount(currentRestaurantId); refreshOrdersCount(currentRestaurantId);
+    refreshSupportCount(currentRestaurantId);
   };
   refreshHandoffCount(currentRestaurantId);
   refreshOrdersCount(currentRestaurantId);
+  refreshSupportCount(currentRestaurantId);
 
   // Returning here from a Paddle checkout started by startAdminPaddleCheckout
   // (see that function's successUrl) -- land on the Subscription tab with
@@ -670,6 +724,7 @@ const TAB_LOADERS = {
   faqs: loadFaqsTab,
   bookings: loadBookingsTab,
   orders: loadOrdersTab,
+  support: loadSupportTab,
   conversations: loadConversationsTab,
   widget: loadWidgetTab,
   subscription: loadSubscriptionTab,
@@ -1467,6 +1522,348 @@ async function changeOrderStatus(restaurantId, orderId, fromStatus, toStatus, bu
   }
   showOrdersNotice("success", `Order #${orderId}: ${ORDER_STATUS_LABELS[toStatus] || toStatus}.`);
   await renderOrderBoard(restaurantId);
+}
+
+// ---------------------------------------------------------------
+// Support — customer support inbox (Receptionist Task 13)
+// ---------------------------------------------------------------
+// /admin/restaurant/{id}/support/... through the same api() helper (session
+// cookie + CSRF, or API key; a 401 signs out). Every customer- or
+// staff-written value is rendered only via escapeHtml(); ids are coerced
+// with Number(); controls are wired with addEventListener. Internal notes
+// are shown to staff with a clear "not visible to the customer" label.
+// Manage controls only for roles holding support.manage (owner, manager,
+// front desk); the server stays the authority (403/409 shown). Every change
+// sends the case version the member of staff saw; a conflict reloads it.
+
+const SUPPORT_MANAGER_ROLES = ["owner", "manager", "front_desk"];
+const SUPPORT_STATUS_LABELS = {
+  new: "New", open: "Open", in_progress: "In progress", waiting_for_customer: "Waiting for customer",
+  resolved: "Resolved", closed: "Closed",
+};
+const SUPPORT_ACTION_LABELS = {
+  open: "Mark open", in_progress: "Start working", waiting_for_customer: "Waiting for customer",
+  resolved: "Resolve", closed: "Close",
+};
+const SUPPORT_CATEGORY_LABELS = {
+  complaint: "Complaint", allergy_or_safety: "Allergy / safety", question_not_covered: "Unanswered question",
+  customer_requested_human: "Asked for a person", booking_issue: "Booking issue", order_issue: "Order issue",
+  other: "Other",
+};
+const SUPPORT_CHANNEL_LABELS = { web: "Website chat", widget: "Website widget", whatsapp: "WhatsApp" };
+const SUPPORT_DELIVERY_LABELS = {
+  pending: "Sending…", sending: "Sending…", sent: "Sent to the customer",
+  failed: "Not delivered — sending failed",
+  not_sent_whatsapp_window: "Not sent — outside WhatsApp's 24-hour reply window",
+  not_sent_no_contact: "Not sent — no way to reach this customer",
+  not_sent_email_unavailable: "Not sent — email isn't set up",
+};
+const SUPPORT_PRIORITIES = ["urgent", "high", "normal", "low"];
+let supportState = null;     // { restaurantId, group, q, priority, assigned, category, selectedId, staff }
+
+function canManageSupport(restaurantId) {
+  if (!identity) return false;
+  if (identity.is_superadmin) return true;
+  if (identity.platform_role) return false;   // platform support is read-only
+  const grant = (identity.restaurant_access || []).find(a => Number(a.restaurant_id) === Number(restaurantId));
+  return Boolean(grant && SUPPORT_MANAGER_ROLES.includes(grant.role));
+}
+
+function updateSupportCount(count) {
+  const badge = document.getElementById("support-count");
+  if (!badge) return;
+  const n = Number(count) || 0;
+  badge.hidden = n === 0;
+  badge.textContent = n ? String(n) : "";
+  badge.setAttribute("aria-label", n ? `${n} new support case${n === 1 ? "" : "s"}` : "");
+}
+
+async function refreshSupportCount(restaurantId) {
+  updateSupportCount(0);
+  if (!restaurantId) return;
+  try {
+    const response = await api(`/admin/restaurant/${restaurantId}/support/cases?status=new`);
+    if (restaurantId !== currentRestaurantId || !response.ok) return;
+    updateSupportCount((await response.json()).length);
+  } catch (err) { /* signed out / offline: no badge */ }
+}
+
+function supportTime(value) {
+  if (!value) return "";
+  const text = String(value);
+  const date = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(text) ? text : text + "Z");
+  return isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+function supportPill(status) {
+  const cls = status === "new" ? "critical" : status === "resolved" || status === "closed" ? "off"
+    : status === "waiting_for_customer" ? "warn" : "on";
+  return `<span class="status-pill ${cls} support-status">${escapeHtml(SUPPORT_STATUS_LABELS[status] || status)}</span>`;
+}
+
+function showSupportNotice(kind, message) {
+  const notice = document.getElementById("support-notice");
+  if (!notice) return;
+  notice.innerHTML = message
+    ? `<div class="${kind === "error" ? "error-banner" : "notice-banner"}">${escapeHtml(message)}</div>` : "";
+}
+
+async function loadSupportTab() {
+  const panel = document.getElementById("panel-support");
+  if (!currentRestaurantId) { panel.innerHTML = "<p class='muted'>No restaurant selected.</p>"; return; }
+  if (!supportState || supportState.restaurantId !== currentRestaurantId) {
+    supportState = { restaurantId: currentRestaurantId, group: "active", q: "", priority: "", assigned: "",
+                     category: "", selectedId: null, staff: [] };
+  }
+  const s = supportState;
+  const categoryOptions = Object.entries(SUPPORT_CATEGORY_LABELS)
+    .map(([k, v]) => `<option value="${k}" ${s.category === k ? "selected" : ""}>${escapeHtml(v)}</option>`).join("");
+  panel.innerHTML = `
+    <div id="support-notice" role="status" aria-live="polite"></div>
+    <div class="support-filters">
+      <div class="support-groups" role="group" aria-label="Case status">
+        <button type="button" data-group="active" class="${s.group === "active" ? "active" : ""}">Open</button>
+        <button type="button" data-group="done" class="${s.group === "done" ? "active" : ""}">Resolved &amp; closed</button>
+        <button type="button" data-group="all" class="${s.group === "all" ? "active" : ""}">All</button>
+      </div>
+      <input type="search" id="support-search" placeholder="Search reference, name, phone, email or text" aria-label="Search support cases" value="${escapeHtml(s.q)}">
+      <select id="support-priority" aria-label="Priority">
+        <option value="">Any priority</option>
+        ${SUPPORT_PRIORITIES.map(p => `<option value="${p}" ${s.priority === p ? "selected" : ""}>${p[0].toUpperCase() + p.slice(1)}</option>`).join("")}
+      </select>
+      <select id="support-assigned" aria-label="Assigned to">
+        <option value="">Anyone</option>
+        <option value="me" ${s.assigned === "me" ? "selected" : ""}>Assigned to me</option>
+        <option value="unassigned" ${s.assigned === "unassigned" ? "selected" : ""}>Unassigned</option>
+      </select>
+      <select id="support-category" aria-label="Category"><option value="">Any category</option>${categoryOptions}</select>
+    </div>
+    <div class="support-layout">
+      <div id="support-list" class="support-list" aria-busy="true"><p class="muted">Loading support cases…</p></div>
+      <div id="support-detail"></div>
+    </div>`;
+  panel.querySelectorAll("[data-group]").forEach(b => b.addEventListener("click", () => {
+    s.group = b.dataset.group; s.selectedId = null; loadSupportTab();
+  }));
+  let searchTimer = null;
+  document.getElementById("support-search").addEventListener("input", (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { s.q = e.target.value; renderSupportList(); }, 300);
+  });
+  for (const [id, key] of [["support-priority", "priority"], ["support-assigned", "assigned"], ["support-category", "category"]]) {
+    document.getElementById(id).addEventListener("change", (e) => { s[key] = e.target.value; renderSupportList(); });
+  }
+  await renderSupportList();
+}
+
+async function renderSupportList() {
+  const s = supportState;
+  const list = document.getElementById("support-list");
+  if (!s || !list) return;
+  const restaurantId = s.restaurantId;
+  const params = new URLSearchParams({ group: s.group });
+  if (s.q.trim()) params.set("q", s.q.trim());
+  if (s.priority) params.set("priority", s.priority);
+  if (s.assigned) params.set("assigned", s.assigned);
+  if (s.category) params.set("category", s.category);
+  list.setAttribute("aria-busy", "true");
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/support/cases?${params}`);
+  } catch (err) {
+    if (err.message === "unauthorized" || restaurantId !== currentRestaurantId) return;
+    list.removeAttribute("aria-busy");
+    list.innerHTML = `<div class="error-banner">Could not load support cases. Please check your connection and try again.</div>`;
+    return;
+  }
+  if (restaurantId !== currentRestaurantId || document.getElementById("support-list") !== list) return;
+  list.removeAttribute("aria-busy");
+  if (response.status === 403) {
+    list.innerHTML = `<p class="muted" id="support-no-access">Your role at this restaurant can't view support cases.</p>`;
+    updateSupportCount(0);
+    return;
+  }
+  if (!response.ok) {
+    list.innerHTML = `<div class="error-banner">${escapeHtml(await describeError(response, "Could not load support cases."))}</div>`;
+    return;
+  }
+  const cases = await response.json();
+  if (s.group === "active") updateSupportCount(cases.filter(c => c.status === "new").length);
+  if (!cases.length) {
+    const filtered = s.q || s.priority || s.assigned || s.category;
+    list.innerHTML = `<p class="muted" id="support-empty">${filtered ? "No support cases match these filters."
+      : s.group === "done" ? "No resolved or closed cases yet." : "No open support cases. When the AI receptionist passes a customer to your team, the case appears here."}</p>`;
+    // A case the member of staff just moved out of this filter (e.g. resolved
+    // it) stays open on the right, so they can see the result or reopen it.
+    if (!s.selectedId) document.getElementById("support-detail").innerHTML = "";
+    return;
+  }
+  list.innerHTML = cases.map(c => `
+    <button type="button" class="support-item priority-${escapeHtml(c.priority)} ${Number(c.id) === s.selectedId ? "selected" : ""}" data-case-id="${Number(c.id)}">
+      <div class="row"><strong>${escapeHtml(c.reference)}</strong>${supportPill(c.status)}</div>
+      <div class="subject">${escapeHtml(c.subject)}</div>
+      <div class="row muted">
+        <span>${escapeHtml(c.customer_name || "Customer")} · ${escapeHtml(SUPPORT_CHANNEL_LABELS[c.channel] || c.channel)}</span>
+        <span>${escapeHtml(SUPPORT_CATEGORY_LABELS[c.category] || c.category)} · ${escapeHtml(c.priority)}</span>
+      </div>
+      <div class="muted">${c.assigned_label ? `Assigned: ${escapeHtml(c.assigned_label)} · ` : ""}Updated ${escapeHtml(supportTime(c.updated_at))}</div>
+    </button>`).join("");
+  list.querySelectorAll("[data-case-id]").forEach(b => b.addEventListener("click", () => openSupportCase(Number(b.dataset.caseId))));
+  if (s.selectedId && cases.some(c => Number(c.id) === s.selectedId)) openSupportCase(s.selectedId, { keepNotice: true });
+}
+
+async function openSupportCase(caseId, opts = {}) {
+  const s = supportState;
+  if (!s) return;
+  s.selectedId = Number(caseId);
+  document.querySelectorAll(".support-item").forEach(el => el.classList.toggle("selected", Number(el.dataset.caseId) === s.selectedId));
+  const detail = document.getElementById("support-detail");
+  if (!opts.keepNotice) showSupportNotice("", "");
+  detail.innerHTML = `<div class="support-detail"><p class="muted">Loading case…</p></div>`;
+  const restaurantId = s.restaurantId;
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/support/cases/${s.selectedId}`);
+    if (canManageSupport(restaurantId) && !s.staff.length) {
+      const staff = await api(`/admin/restaurant/${restaurantId}/support/staff`);
+      if (staff.ok) s.staff = await staff.json();
+    }
+  } catch (err) {
+    if (err.message === "unauthorized") return;
+    detail.innerHTML = `<div class="error-banner">Could not load this case. Please check your connection and try again.</div>`;
+    return;
+  }
+  if (restaurantId !== currentRestaurantId) return;
+  if (!response.ok) {
+    detail.innerHTML = `<div class="error-banner">${escapeHtml(await describeError(response, "Could not load this case."))}</div>`;
+    return;
+  }
+  renderSupportDetail(await response.json());
+  if (!opts.keepNotice) detail.scrollIntoView({ block: "nearest" });
+}
+
+function renderSupportDetail(c) {
+  const detail = document.getElementById("support-detail");
+  if (!detail) return;
+  const manage = canManageSupport(supportState.restaurantId);
+  const id = Number(c.id), version = Number(c.version);
+  const thread = (c.messages || []).map(m => {
+    const kind = String(m.kind);
+    const who = kind === "customer" ? "Customer" : escapeHtml(m.author_label || "Staff");
+    const delivery = (kind === "staff_reply" || kind === "customer_update")
+      ? ` · ${escapeHtml(SUPPORT_DELIVERY_LABELS[m.delivery_status] || m.delivery_status || "")}` : "";
+    const label = kind === "internal_note" ? `<span class="note-label">Internal note — not visible to the customer</span>`
+      : kind === "customer_update" ? `<span class="note-label" style="color:#1e6b32">Update sent to the customer</span>` : "";
+    return `<div class="support-msg ${escapeHtml(kind)}" data-kind="${escapeHtml(kind)}">${label}${escapeHtml(m.body)}<span class="meta">${who} · ${escapeHtml(supportTime(m.created_at))}${delivery}</span></div>`;
+  }).join("");
+  const statusButtons = manage ? (c.allowed_next || []).map(next => {
+    const label = c.status === "resolved" && next === "open" ? "Reopen" : (SUPPORT_ACTION_LABELS[next] || next);
+    return `<button type="button" class="${next === "resolved" ? "primary" : ""}" data-to="${escapeHtml(next)}">${escapeHtml(label)}</button>`;
+  }).join("") : "";
+  const staffOptions = [`<option value="">Unassigned</option>`].concat((supportState.staff || []).map(u =>
+    `<option value="${Number(u.id)}" ${Number(u.id) === Number(c.assigned_admin_user_id) ? "selected" : ""}>${escapeHtml(u.label)}</option>`)).join("");
+  const windowNote = c.channel === "whatsapp" && c.whatsapp_window_open !== null
+    ? `<div class="window-note ${c.whatsapp_window_open ? "open" : "closed"}" id="support-window">${c.whatsapp_window_open
+        ? "WhatsApp reply window is open — your reply will be sent on WhatsApp."
+        : "WhatsApp's 24-hour reply window has closed — a reply can't be sent on WhatsApp now. Call the customer instead."}</div>` : "";
+  const contact = [c.customer_phone, c.customer_email].filter(Boolean).map(escapeHtml).join(" · ") || "No contact details";
+  detail.innerHTML = `
+    <div class="support-detail" data-case-id="${id}">
+      <h2>${escapeHtml(c.reference)} · ${escapeHtml(c.subject)}</h2>
+      ${supportPill(c.status)} <span class="status-pill warn">${escapeHtml(c.priority)}</span>
+      <div class="support-meta">
+        <span><strong>Customer:</strong> ${escapeHtml(c.customer_name || "Not given")}</span>
+        <span><strong>Contact:</strong> ${contact}</span>
+        <span><strong>Channel:</strong> ${escapeHtml(SUPPORT_CHANNEL_LABELS[c.channel] || c.channel)}</span>
+        <span><strong>Category:</strong> ${escapeHtml(SUPPORT_CATEGORY_LABELS[c.category] || c.category)}</span>
+        <span><strong>Opened:</strong> ${escapeHtml(supportTime(c.created_at))}</span>
+        <span><strong>Updated:</strong> ${escapeHtml(supportTime(c.updated_at))}</span>
+        ${c.resolved_at ? `<span><strong>Resolved:</strong> ${escapeHtml(supportTime(c.resolved_at))}</span>` : ""}
+        <span><strong>Assigned:</strong> ${escapeHtml(c.assigned_label || "Nobody")}</span>
+      </div>
+      ${manage ? `<div class="support-controls">
+          ${statusButtons}
+          <select id="support-assign" aria-label="Assign to">${staffOptions}</select>
+          <select id="support-priority-set" aria-label="Priority">${SUPPORT_PRIORITIES.map(p =>
+            `<option value="${p}" ${c.priority === p ? "selected" : ""}>Priority: ${p}</option>`).join("")}</select>
+        </div>` : `<p class="muted" id="support-readonly">You can read this case, but your role can't change it.</p>`}
+      ${windowNote}
+      <div class="support-thread" id="support-thread">${thread || "<p class='muted'>No messages yet.</p>"}</div>
+      ${manage && c.status !== "closed" ? `<div class="support-compose">
+          <textarea id="support-compose-text" maxlength="4000" aria-label="Reply or internal note" placeholder="Write a reply to the customer, or an internal note for the team"></textarea>
+          <div class="actions">
+            <button type="button" class="primary" id="support-send-reply">Send reply to customer</button>
+            <button type="button" id="support-add-note">Add internal note</button>
+          </div>
+        </div>` : ""}
+      <details id="support-history"><summary>History (${(c.events || []).length})</summary><ul>${(c.events || []).map(e => `
+        <li>${escapeHtml(supportTime(e.created_at))} — ${escapeHtml(e.event_type)}: ${escapeHtml(e.from_value || "—")} → ${escapeHtml(e.to_value || "—")} (${escapeHtml(e.actor_label || e.actor_type)})</li>`).join("")}</ul></details>
+      ${c.conversation_id ? `<details id="support-transcript"><summary>Conversation transcript (${(c.transcript || []).length} messages)</summary>
+        <div class="support-thread">${(c.transcript || []).map(t => `
+          <div class="support-msg ${t.role === "user" ? "customer" : "customer_update"}">${escapeHtml(t.content)}<span class="meta">${t.role === "user" ? "Customer" : "AI receptionist"} · ${escapeHtml(supportTime(t.created_at))}</span></div>`).join("")}</div></details>` : ""}
+    </div>`;
+  if (!manage) return;
+  detail.querySelectorAll(".support-controls [data-to]").forEach(b => b.addEventListener("click", () =>
+    supportChange(id, "status", { to_status: b.dataset.to, expected_version: version }, b)));
+  document.getElementById("support-assign").addEventListener("change", (e) => supportChange(id, "assign",
+    { admin_user_id: e.target.value ? Number(e.target.value) : null, expected_version: version }, e.target));
+  document.getElementById("support-priority-set").addEventListener("change", (e) => supportChange(id, "priority",
+    { priority: e.target.value, expected_version: version }, e.target));
+  const send = (kind, button) => {
+    const box = document.getElementById("support-compose-text");
+    const body = box.value.trim();
+    if (!body) { showSupportNotice("error", "Write something first."); return; }
+    supportChange(id, "messages", { kind, body }, button);
+  };
+  const replyBtn = document.getElementById("support-send-reply");
+  if (replyBtn) {
+    replyBtn.addEventListener("click", () => send("staff_reply", replyBtn));
+    document.getElementById("support-add-note").addEventListener("click", (e) => send("internal_note", e.target));
+  }
+}
+
+async function supportChange(caseId, action, payload, control) {
+  const restaurantId = supportState.restaurantId;
+  if (control) control.disabled = true;
+  showSupportNotice("", "");
+  let response;
+  try {
+    response = await api(`/admin/restaurant/${restaurantId}/support/cases/${caseId}/${action}`, {
+      method: "POST", body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    if (err.message === "unauthorized") return;
+    if (control) control.disabled = false;
+    showSupportNotice("error", "Could not reach the server. Nothing was changed — please try again.");
+    return;
+  }
+  if (restaurantId !== currentRestaurantId) return;
+  if (response.status === 409) {
+    const body = await response.json().catch(() => ({}));
+    showSupportNotice("error", body.detail || "This case was changed by someone else.");
+    if (body.case) renderSupportDetail(body.case); else openSupportCase(caseId, { keepNotice: true });
+    renderSupportList();
+    return;
+  }
+  if (response.status === 403) {
+    if (control) control.disabled = false;
+    showSupportNotice("error", "Your role at this restaurant can't change support cases.");
+    return;
+  }
+  if (!response.ok) {
+    if (control) control.disabled = false;
+    showSupportNotice("error", await describeError(response, "Could not update this case."));
+    return;
+  }
+  const updated = await response.json();
+  const messages = { status: "Status updated.", assign: "Assignment updated.", priority: "Priority updated.",
+                     messages: payload.kind === "internal_note" ? "Internal note added." : "Reply saved — delivery status is shown under it." };
+  showSupportNotice("success", messages[action]);
+  renderSupportDetail(updated);
+  renderSupportList();
+  if (action === "messages" && payload.kind === "staff_reply") {
+    setTimeout(() => { if (supportState && supportState.selectedId === caseId) openSupportCase(caseId, { keepNotice: true }); }, 1500);
+  }
 }
 
 // ---------------------------------------------------------------

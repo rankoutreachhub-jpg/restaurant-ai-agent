@@ -26,6 +26,7 @@ REVIEW_FIXES_REVISION = "f3a91c7d2b6e"
 BATCH2_REVISION = "c4e8a2d6b1f9"   # activation re-delivery counter (B2-4)
 HANDOFF_REVISION = "d7b3f1a9c2e4"  # conversation staff handoff (Receptionist Task 4)
 ORDERS_REVISION = "e4a8c2f6b9d1"   # kitchen order management (Receptionist Task 12)
+SUPPORT_REVISION = "f5b9d3a7c1e2"  # customer support cases (Receptionist Task 13)
 
 _SEED_PRE_EXISTING = """
 import os, sqlalchemy as sa
@@ -151,7 +152,7 @@ def _exercise(database_url, tmp_path):
     # Review fixes over pre-existing Phase 1 data (an in-flight signup).
     _python(env, _SEED_PHASE1_SIGNUP)
     _alembic(env, "upgrade", "head")
-    assert _alembic(env, "current").strip().endswith(f"{ORDERS_REVISION} (head)")
+    assert _alembic(env, "current").strip().endswith(f"{SUPPORT_REVISION} (head)")
     head_env = dict(env, EXPECT_PRE_SIGNUP="1")
     assert "OK" in _python(head_env, _CHECK_HEAD)
     assert "OK" in _python(env, _CHECK_PHASE1_DATA)

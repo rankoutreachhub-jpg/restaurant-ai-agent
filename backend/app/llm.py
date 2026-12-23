@@ -29,6 +29,7 @@ from google.genai import types
 from . import config
 from .booking_management import CANCEL_TOOL, CHANGE_TOOL, LOOKUP_TOOL
 from .orders import ORDER_STATUS_TOOL, PLACE_ORDER_TOOL
+from .support import CHECK_TOOL as CHECK_SUPPORT_TOOL
 from .staff_handoff import HANDOFF_REASONS, HANDOFF_TOOL_NAME
 
 client = genai.Client(api_key=config.GEMINI_API_KEY)
@@ -125,6 +126,13 @@ _HANDOFF_TOOL = types.Tool(
                             "Never include payment card numbers or passwords."
                         ),
                     ),
+                    # Receptionist Task 13: optional contact details for the support case.
+                    "customer_name": types.Schema(type=types.Type.STRING,
+                                                  description="The customer's name, if they gave it."),
+                    "phone": types.Schema(type=types.Type.STRING,
+                                          description="A phone number to reach them, if they gave one."),
+                    "email": types.Schema(type=types.Type.STRING,
+                                          description="An email address for replies, if they gave one."),
                 },
                 required=["reason", "summary"],
             ),
@@ -239,6 +247,22 @@ _ORDER_RULE = """   Food orders (collection only — no delivery): you can take 
    check_order_status says so, and never promise a time.
 """
 
+# Receptionist Task 13: customers check their support case (status and staff
+# replies only — never internal notes). Offered with the handoff tool.
+_SUPPORT_TOOL = types.Tool(function_declarations=[
+    types.FunctionDeclaration(
+        name=CHECK_SUPPORT_TOOL,
+        description="Looks up the customer's support request: its status and any replies from staff. "
+                    "Without a reference it finds the request made in this conversation.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={
+            "support_reference": types.Schema(type=types.Type.STRING,
+                                              description="The reference, e.g. SC-12, if the customer gives one."),
+            "contact": types.Schema(type=types.Type.STRING,
+                                    description="The phone number or email used for that request."),
+        }),
+    ),
+])
+
 # Rules 2 and 5 — WITHOUT a handoff tool: exactly the original wording.
 _LEGACY_UNKNOWN_INFO_RULE = """2. If a customer asks something that is not covered in RESTAURANT DATA, say clearly and
    politely that you don't have that information, and that you'll flag it to the team.
@@ -266,6 +290,11 @@ _HANDOFF_ESCALATION_RULE = """5. Complaints, sensitive issues (e.g. an allergy, 
    right now (e.g. a severe allergic reaction), tell them to call 999 immediately.
    Never promise or approve refunds, compensation, discounts or any other outcome — only
    the restaurant's staff can decide those.
+   The result includes a support_reference (e.g. SC-12): give it to the customer. If you
+   have twice been unable to answer what the customer needs, offer to pass it to the team.
+   Ask for a phone number or email only if the customer wants a reply and hasn't given
+   one. If they ask about an earlier request, use check_support_case and report only its
+   status and the staff replies it returns — never guess at a reply or an outcome.
 """
 
 # Rule 4 — WITH the booking tool (online booking on): the original wording.
@@ -331,6 +360,7 @@ def generate_reply(
     handoff_tool_handler: Optional[Callable[[dict], dict]] = None,
     manage_tool_handler: Optional[Callable[[str, dict], dict]] = None,
     order_tool_handler: Optional[Callable[[str, dict], dict]] = None,
+    support_lookup_handler: Optional[Callable[[dict], dict]] = None,
 ) -> str:
     """
     Sends the conversation to Gemini along with the restaurant's real
@@ -374,6 +404,9 @@ def generate_reply(
         for name in (LOOKUP_TOOL, CHANGE_TOOL, CANCEL_TOOL):
             handlers[name] = lambda args, _name=name: manage_tool_handler(_name, args)
         tools.append(_MANAGE_TOOL)
+    if support_lookup_handler:
+        handlers[CHECK_SUPPORT_TOOL] = support_lookup_handler
+        tools.append(_SUPPORT_TOOL)
     if order_tool_handler:
         for name in (PLACE_ORDER_TOOL, ORDER_STATUS_TOOL):
             handlers[name] = lambda args, _name=name: order_tool_handler(_name, args)

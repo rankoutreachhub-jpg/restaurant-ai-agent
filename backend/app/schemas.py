@@ -918,3 +918,91 @@ OrderStatus = Literal["new", "accepted", "preparing", "ready", "completed", "can
 class OrderStatusChange(BaseModel):
     to_status: OrderStatus
     expected_status: OrderStatus
+
+
+# --- Customer support cases (Receptionist Task 13; see app/support.py) ---
+
+SupportStatus = Literal["new", "open", "in_progress", "waiting_for_customer", "resolved", "closed"]
+SupportPriority = Literal["low", "normal", "high", "urgent"]
+
+
+class SupportCaseSummaryOut(BaseModel):
+    id: int
+    reference: str
+    restaurant_id: int
+    channel: str
+    status: str
+    priority: str
+    category: str
+    subject: str
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    customer_email: Optional[str] = None
+    assigned_admin_user_id: Optional[int] = None
+    assigned_label: Optional[str] = None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+
+
+class SupportMessageOut(BaseModel):
+    id: int
+    kind: str
+    body: str
+    author_label: Optional[str] = None
+    created_at: datetime
+    delivery_status: Optional[str] = None
+    delivery_channel: Optional[str] = None
+    delivered_at: Optional[datetime] = None
+
+
+class SupportEventOut(BaseModel):
+    event_type: str
+    from_value: Optional[str] = None
+    to_value: Optional[str] = None
+    actor_type: str
+    actor_label: Optional[str] = None
+    created_at: datetime
+
+
+class SupportTranscriptLine(BaseModel):
+    role: str
+    content: str
+    created_at: datetime
+
+
+class SupportCaseDetailOut(SupportCaseSummaryOut):
+    initial_message: Optional[str] = None
+    conversation_id: Optional[int] = None
+    messages: List[SupportMessageOut] = []
+    events: List[SupportEventOut] = []
+    transcript: List[SupportTranscriptLine] = []
+    allowed_next: List[str] = []
+    whatsapp_window_open: Optional[bool] = None
+
+
+class SupportStaffOut(BaseModel):
+    id: int
+    label: str
+
+
+class SupportStatusChange(BaseModel):
+    to_status: SupportStatus
+    expected_version: int
+
+
+class SupportAssign(BaseModel):
+    admin_user_id: Optional[int] = None
+    expected_version: int
+
+
+class SupportPriorityChange(BaseModel):
+    priority: SupportPriority
+    expected_version: int
+
+
+class SupportMessageIn(BaseModel):
+    kind: Literal["staff_reply", "internal_note"]
+    body: str = Field(..., min_length=1, max_length=4000)

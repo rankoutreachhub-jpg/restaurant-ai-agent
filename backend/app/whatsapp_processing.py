@@ -50,6 +50,8 @@ from .booking_tool import make_booking_tool_handler
 from . import orders as order_service
 from .booking_management import make_manage_tool_handler, send_booking_change_notifications
 from .staff_booking_notifications import send_staff_booking_notification_task
+from . import support
+from .staff_handoff import make_handoff_tool_handler, send_handoff_notification_task
 from .database import SessionLocal
 from .phone import InvalidPhoneNumberError, normalize_whatsapp_phone
 from .rate_limit import whatsapp_rate_limiter
@@ -210,6 +212,8 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
         restaurant_context = knowledge.build_restaurant_context(db, restaurant.id)
 
         tool_call_flag: list = []
+        handoff_notify_ids: list = []      # Task 13: WhatsApp now hands off to staff too
+        support_case_ids: list = []
         booking_on = booking_policy.online_booking_enabled(db, restaurant.id)
         try:
             reply = llm.generate_reply(
@@ -231,6 +235,13 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
                     if booking_on
                     else None
                 ),
+                # Receptionist Task 13: staff handoff + support cases on WhatsApp
+                # (before this, the prompt promised a follow-up nobody received).
+                handoff_tool_handler=make_handoff_tool_handler(
+                    db, restaurant, conversation, tool_call_flag, handoff_notify_ids,
+                    customer_message=text_body, support_case_ids=support_case_ids,
+                ),
+                support_lookup_handler=support.make_support_lookup_handler(db, restaurant, conversation),
                 # Receptionist Task 12: collection orders, opt-in per restaurant.
                 # Later status updates reach the customer on WhatsApp.
                 order_tool_handler=(
@@ -267,6 +278,10 @@ def process_incoming_message(phone_number_id: str, message: dict) -> None:
             triggered_tool_call=bool(tool_call_flag),
             external_message_id=external_message_id,
         )
+        # Task 13: only once the turn (and with it the handoff/case) is saved.
+        for conversation_id in dict.fromkeys(handoff_notify_ids):
+            send_handoff_notification_task(conversation_id, conversation.handoff_count)
+        support.record_customer_message(db, conversation, text_body, skip_case_ids=support_case_ids)
         logger.info("WhatsApp message processed successfully (restaurant_id=%s)", restaurant.id)
     finally:
         db.close()

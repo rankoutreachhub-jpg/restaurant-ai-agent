@@ -50,6 +50,11 @@ CONVERSATIONS_MANAGE = "conversations.manage"
 # through New -> Accepted -> Preparing -> Ready -> Completed / Cancelled.
 ORDERS_VIEW = "orders.view"
 ORDERS_MANAGE = "orders.manage"
+# Customer support cases (Receptionist Task 13): read the support inbox, and
+# assign / reply / add internal notes / change status. Customer-facing roles
+# only — kitchen staff, waiters and accountants don't get them.
+SUPPORT_VIEW = "support.view"
+SUPPORT_MANAGE = "support.manage"
 BILLING_VIEW = "billing.view"
 BILLING_MANAGE = "billing.manage"
 
@@ -58,6 +63,7 @@ ALL_PERMISSIONS = frozenset({
     BOOKINGS_VIEW, BOOKINGS_MANAGE,
     CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE,
     ORDERS_VIEW, ORDERS_MANAGE,
+    SUPPORT_VIEW, SUPPORT_MANAGE,
     BILLING_VIEW, BILLING_MANAGE,
 })
 
@@ -69,11 +75,12 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     MANAGER: frozenset({
         RESTAURANT_VIEW, RESTAURANT_MANAGE,
         BOOKINGS_VIEW, BOOKINGS_MANAGE,
-        CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE, ORDERS_VIEW, ORDERS_MANAGE, BILLING_VIEW,
+        CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE, ORDERS_VIEW, ORDERS_MANAGE,
+        SUPPORT_VIEW, SUPPORT_MANAGE, BILLING_VIEW,
     }),
     FRONT_DESK: frozenset({
         RESTAURANT_VIEW, BOOKINGS_VIEW, BOOKINGS_MANAGE, CONVERSATIONS_VIEW, CONVERSATIONS_MANAGE,
-        ORDERS_VIEW, ORDERS_MANAGE,
+        ORDERS_VIEW, ORDERS_MANAGE, SUPPORT_VIEW, SUPPORT_MANAGE,
     }),
     KITCHEN_STAFF: frozenset({RESTAURANT_VIEW, BOOKINGS_VIEW, ORDERS_VIEW, ORDERS_MANAGE}),
     WAITER: frozenset({RESTAURANT_VIEW, BOOKINGS_VIEW, ORDERS_VIEW, ORDERS_MANAGE}),

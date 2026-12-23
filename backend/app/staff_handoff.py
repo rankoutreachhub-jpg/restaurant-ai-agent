@@ -48,6 +48,8 @@ HANDOFF_REASONS = {
     "allergy_or_safety": "Allergy, health or safety concern",
     "question_not_covered": "Question the assistant could not answer",
     "customer_requested_human": "Customer asked to speak to a person",
+    "booking_issue": "Problem with a booking",          # Task 13
+    "order_issue": "Problem with a food order",         # Task 13
     "other": "Other request needing staff",
 }
 SUMMARY_MAX_LENGTH = 500
@@ -64,13 +66,15 @@ _EMAIL_PROMISED = (STATUS_SCHEDULED, STATUS_SENT)
 
 _SAY_EMAIL = (
     "A member of the restaurant team has been notified. Tell the customer that, "
-    "without promising when they will reply or any outcome."
+    "without promising when they will reply or any outcome, and give them the "
+    "support_reference so they can check on it."
 )
 _SAY_DASHBOARD = (
     "The request is recorded for the restaurant team to review, but nobody has been "
     "notified directly. Tell the customer it has been logged for the team; do NOT say "
     "anyone has been notified or will contact them, and offer the restaurant's phone "
-    "number or email from RESTAURANT DATA if it is urgent."
+    "number or email from RESTAURANT DATA if it is urgent. Give them the "
+    "support_reference so they can check on it."
 )
 
 
@@ -149,10 +153,29 @@ def make_handoff_tool_handler(
     conversation: models.Conversation,
     tool_call_flag: list,
     notify_conversation_ids: list,
+    *,
+    customer_message: Optional[str] = None,
+    support_case_ids: Optional[list] = None,
 ) -> Callable[[dict], dict]:
     """The request_staff_handoff handler for one request. Never raises for
     bad model input — returns {"status": "rejected", ...} instead, which
-    the prompt forbids the model from presenting as a handoff."""
+    the prompt forbids the model from presenting as a handoff.
+
+    Receptionist Task 13: every handoff is also a support case (one open
+    case per conversation, created or reused here and committed with the
+    turn); the result carries its reference for the customer."""
+    from . import support      # lazy: support imports modules that import this one
+
+    def case_for(reason: str, summary: str, args: dict):
+        case, created = support.create_or_reuse_case(
+            db, restaurant, conversation, category=reason, subject=summary,
+            customer_message=customer_message, contact=support.clean_contact(args, conversation))
+        if created and support_case_ids is not None:
+            # A NEW case already holds this turn's message as its first one;
+            # a reused case gets it added after the turn is saved, like any
+            # other follow-up (support.record_customer_message).
+            support_case_ids.append(case.id)
+        return support.reference(case)
 
     def handle(args: dict) -> dict:
         tool_call_flag.append(True)
@@ -170,6 +193,7 @@ def make_handoff_tool_handler(
             logger.info("Staff handoff already open (restaurant_id=%s conversation_id=%s)",
                         restaurant.id, conversation.id)
             return {"status": "already_flagged", "staff_alerted": "email" if emailed else "dashboard",
+                    "support_reference": case_for(reason, summary, args),
                     "what_to_tell_the_customer": _SAY_EMAIL if emailed else _SAY_DASHBOARD}
 
         email_status = _decide_email(db, restaurant.id)
@@ -188,6 +212,7 @@ def make_handoff_tool_handler(
                     restaurant.id, conversation.id, email_status)
         emailed = email_status == STATUS_SCHEDULED
         return {"status": "handed_off", "staff_alerted": "email" if emailed else "dashboard",
+                "support_reference": case_for(reason, summary, args),
                 "what_to_tell_the_customer": _SAY_EMAIL if emailed else _SAY_DASHBOARD}
 
     return handle
@@ -199,7 +224,7 @@ def notification_idempotency_key(conversation: models.Conversation, recipient: s
     return "staff-handoff-" + hashlib.sha256(raw.encode()).hexdigest()[:48]
 
 
-def _email_text(restaurant_name: str, conversation: models.Conversation) -> tuple:
+def _email_text(restaurant_name: str, conversation: models.Conversation, case_ref: Optional[str] = None) -> tuple:
     reason = HANDOFF_REASONS.get(conversation.handoff_reason or "", HANDOFF_REASONS["other"])
     when = conversation.handoff_requested_at.strftime("%Y-%m-%d %H:%M UTC") if conversation.handoff_requested_at else ""
     dashboard = f"{config.FRONTEND_BASE_URL}/admin.html" if config.FRONTEND_BASE_URL else "your Jantar dashboard"
@@ -210,6 +235,7 @@ def _email_text(restaurant_name: str, conversation: models.Conversation) -> tupl
         f"to the team.\n\n"
         f"  Reason: {reason}\n"
         f"  Conversation: #{conversation.id} ({conversation.channel})\n"
+        + (f"  Support case: {case_ref}\n" if case_ref else "") +
         f"  Flagged: {when}\n\n"
         f"Please sign in to {dashboard} to read the conversation and follow up, "
         f"then mark it resolved.\n\n"
@@ -232,7 +258,10 @@ def send_handoff_notification_task(conversation_id: int, handoff_count: int) -> 
             return
         recipients = verified_staff_recipients(db, conversation.restaurant_id)
         restaurant = db.get(models.Restaurant, conversation.restaurant_id)
-        subject, text = _email_text(restaurant.name if restaurant else "your restaurant", conversation)
+        from . import support
+        case = support.open_case_for(db, conversation.id)
+        subject, text = _email_text(restaurant.name if restaurant else "your restaurant", conversation,
+                                    support.reference(case) if case else None)
         delivered = 0
         for recipient in recipients:
             try:

@@ -211,7 +211,7 @@ def test_staff_handoff_still_works_with_booking_off(
     monkeypatch.setattr(llm.client.models, "generate_content", handoff_then_reply)
     channel_driver(channel, second_restaurant, key, "I want a manager")
 
-    assert gemini.declared() == {"request_staff_handoff"}
+    assert gemini.declared() == {"request_staff_handoff", "check_support_case"}   # Task 13 adds the lookup
     db.expire_all()
     flagged = db.query(models.Conversation).filter_by(restaurant_id=second_restaurant, needs_attention=True).all()
     assert len(flagged) == 1
@@ -291,7 +291,8 @@ def test_whatsapp_with_booking_off_never_sends_an_empty_reply(
     key = _set_switch(client, admin_headers, second_restaurant, False)
     gemini = Gemini(monkeypatch, _args(customer="Stray Call"), final_text="Please call us to book.")
     assert channel_driver("whatsapp", second_restaurant, key) == "Please call us to book."
-    assert gemini.declared() == set()
+    # No booking tools; since Task 13 WhatsApp has the staff-handoff/support tools.
+    assert gemini.declared() == {"request_staff_handoff", "check_support_case"}
     assert gemini.tool_results == [{"status": "rejected", "reason": NOT_AVAILABLE}]
 
 

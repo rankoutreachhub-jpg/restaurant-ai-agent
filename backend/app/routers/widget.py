@@ -33,6 +33,7 @@ from .. import orders as order_service
 from ..staff_booking_notifications import send_staff_booking_notification_task
 from ..booking_tool import make_booking_tool_handler
 from ..staff_handoff import make_handoff_tool_handler, schedule_notifications
+from .. import support
 from ..database import get_db
 from ..rate_limit import widget_chat_rate_limiter, widget_config_rate_limiter
 from ..subscription_enforcement import check_conversation_quota, check_subscription_status_allows_service
@@ -132,6 +133,7 @@ def widget_chat(
         # attempt adds nothing) — Receptionist Task 3.
         confirmed_booking_ids: list = []
         handoff_notify_ids: list = []
+        support_case_ids: list = []        # Task 13: cases created/used this turn
         change_event_ids: list = []
         created_order_ids: list = []
         # The restaurant's online-booking policy, shared with /chat and
@@ -166,8 +168,11 @@ def widget_chat(
             # Receptionist Task 4: staff handoff — committed with the turn
             # by persist_turn() below, like routers/chat.py.
             handoff_tool_handler=make_handoff_tool_handler(
-                db, restaurant, conversation, tool_call_flag, handoff_notify_ids
+                db, restaurant, conversation, tool_call_flag, handoff_notify_ids,
+                customer_message=request.message, support_case_ids=support_case_ids,
             ),
+            # Receptionist Task 13: customers check their support request.
+            support_lookup_handler=support.make_support_lookup_handler(db, restaurant, conversation),
         )
 
         # Only reached once a reply genuinely exists — see
@@ -196,6 +201,9 @@ def widget_chat(
             # the customer's own confirmation; both never raise.
             background_tasks.add_task(send_staff_booking_notification_task, booking_id, "widget")
         schedule_notifications(background_tasks, db, handoff_notify_ids)
+        # Task 13: a later message in a conversation with an open support case
+        # is added to that case (never a new case).
+        support.record_customer_message(db, conversation, request.message, skip_case_ids=support_case_ids)
         for change_event_id in dict.fromkeys(change_event_ids):
             background_tasks.add_task(send_booking_change_notifications, change_event_id)
         for order_id in dict.fromkeys(created_order_ids):

@@ -869,3 +869,83 @@ class OrderStatusEvent(Base):
     customer_notified_at = Column(DateTime, nullable=True)
 
     order = relationship("Order", back_populates="events")
+
+
+# --- Customer support cases (Receptionist Task 13; see app/support.py) ---
+
+SUPPORT_OPEN_STATUSES_SQL = "status NOT IN ('resolved', 'closed')"
+
+
+class SupportCase(Base):
+    """A customer's request for human help, created by the AI receptionist
+    (or escalated from a conversation). At most ONE unresolved case per
+    conversation (partial unique index), so repeated messages in the same
+    conversation add to it instead of opening duplicates. `version` is
+    bumped on every staff change; changes must name the version the staff
+    member saw, so concurrent edits get a conflict instead of overwriting."""
+    __tablename__ = "support_cases"
+    __table_args__ = (
+        Index("ix_support_cases_restaurant_status_updated", "restaurant_id", "status", "updated_at"),
+        Index("uq_support_cases_open_conversation", "conversation_id", unique=True,
+              sqlite_where=text(SUPPORT_OPEN_STATUSES_SQL), postgresql_where=text(SUPPORT_OPEN_STATUSES_SQL)),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id"), nullable=True)
+    channel = Column(String(20), nullable=False)
+    customer_name = Column(String(200), nullable=True)
+    customer_phone = Column(String(40), nullable=True)
+    customer_email = Column(String(320), nullable=True)
+    subject = Column(String(500), nullable=False)
+    category = Column(String(40), nullable=False)
+    priority = Column(String(10), nullable=False, default="normal")
+    status = Column(String(30), nullable=False, default="new")
+    assigned_admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=True)
+    initial_message = Column(Text, nullable=True)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    resolved_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+
+    messages = relationship("SupportCaseMessage", back_populates="case", cascade="all, delete-orphan",
+                            order_by="SupportCaseMessage.id")
+    events = relationship("SupportCaseEvent", back_populates="case", cascade="all, delete-orphan",
+                          order_by="SupportCaseEvent.id")
+
+
+class SupportCaseMessage(Base):
+    """One entry in a case thread. kind: customer (from the customer),
+    staff_reply and customer_update (meant for the customer; delivery_status
+    says truthfully whether it reached them), internal_note (staff only —
+    never shown or sent to the customer)."""
+    __tablename__ = "support_case_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("support_cases.id"), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)
+    body = Column(Text, nullable=False)
+    author_admin_user_id = Column(Integer, ForeignKey("admin_users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    delivery_status = Column(String(30), nullable=True)
+    delivery_channel = Column(String(20), nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+
+    case = relationship("SupportCase", back_populates="messages")
+
+
+class SupportCaseEvent(Base):
+    """Append-only history: status, assignment and priority changes."""
+    __tablename__ = "support_case_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("support_cases.id"), nullable=False, index=True)
+    event_type = Column(String(20), nullable=False)
+    from_value = Column(String(60), nullable=True)
+    to_value = Column(String(60), nullable=True)
+    actor_type = Column(String(30), nullable=False)
+    actor_admin_user_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    case = relationship("SupportCase", back_populates="events")
