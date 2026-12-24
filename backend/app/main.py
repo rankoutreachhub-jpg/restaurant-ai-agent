@@ -25,7 +25,7 @@ from .database import SessionLocal, get_db
 from .logging_config import configure_logging
 from .monitoring import init_sentry
 from .auth_cors import auth_cors_middleware
-from .routers import auth_login, chat, admin, bookings, platform_admin, conversations, whatsapp, widget, paddle, signup, orders, support as support_router, inventory as inventory_router, operations as operations_router
+from .routers import auth_login, chat, admin, bookings, platform_admin, conversations, whatsapp, widget, paddle, signup, orders, support as support_router, inventory as inventory_router, operations as operations_router, mfa as mfa_router
 from .security_headers import security_headers_middleware
 from .seed_data import seed_if_empty
 from .widget_cors import widget_cors_middleware
@@ -149,6 +149,7 @@ app.include_router(orders.router)  # Receptionist Task 12: kitchen order board
 app.include_router(support_router.router)  # Receptionist Task 13: support inbox
 app.include_router(inventory_router.router)  # Receptionist Task 14: inventory
 app.include_router(operations_router.router)  # Receptionist Task 15: manager overview
+app.include_router(mfa_router.router)  # Receptionist Task 19: platform-admin MFA
 
 
 # Serves the embeddable widget.js (Stage 4 Phase E) — deliberately

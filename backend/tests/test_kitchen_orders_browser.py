@@ -81,6 +81,9 @@ def _card(page, order_id):
 
 
 def _column_of(page, order_id):
+    # The board re-renders on its auto-refresh; wait for the card rather than
+    # querying in the instant between two renders (Task 19: race seen in a run).
+    _card(page, order_id).wait_for(state="attached")
     return page.evaluate(
         "(id) => document.querySelector(`.order-card[data-order-id='${id}']`).closest('[data-column]').dataset.column",
         order_id)

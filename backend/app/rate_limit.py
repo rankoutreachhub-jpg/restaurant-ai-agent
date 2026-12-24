@@ -341,7 +341,12 @@ def failures_only(limiter: RateLimiter):
 
 token_submit_failures = failures_only(token_submit_ip_rate_limiter)
 
+# Receptionist Task 19: MFA code attempts per client IP (on top of the durable
+# per-user lockout in app/mfa.py).
+mfa_ip_rate_limiter = RateLimiter(max_requests=10, window_seconds=60, name="mfa_ip")
+
 ALL_RATE_LIMITERS = (
+    mfa_ip_rate_limiter,
     chat_rate_limiter, admin_rate_limiter, whatsapp_rate_limiter,
     widget_chat_rate_limiter, widget_config_rate_limiter,
     signup_ip_rate_limiter, signup_email_rate_limiter,

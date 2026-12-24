@@ -26,6 +26,38 @@
       <button type="submit" class="btn" id="login-btn">Sign in</button>
       <div class="status" id="login-status" role="alert" aria-live="assertive"></div>
     </form>
+    <!-- Receptionist Task 19: platform admins complete MFA before any access. -->
+    <form id="mfa-verify-form" class="hidden" novalidate>
+      <h2>Two-step verification</h2>
+      <p class="lead">Enter the 6-digit code from your authenticator app.</p>
+      <label for="mfa-code" id="mfa-code-label">Authenticator code</label>
+      <input type="text" id="mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12">
+      <label for="mfa-recovery" id="mfa-recovery-label" class="hidden">Recovery code</label>
+      <input type="text" id="mfa-recovery" class="hidden" autocomplete="off" maxlength="40">
+      <button type="submit" class="btn" id="mfa-verify-btn">Verify</button>
+      <p class="link-row"><button type="button" class="link-button" id="mfa-use-recovery">Use a recovery code instead</button></p>
+      <div class="status" id="mfa-verify-status" role="alert" aria-live="assertive"></div>
+    </form>
+    <form id="mfa-enroll-form" class="hidden" novalidate>
+      <h2>Set up two-step verification</h2>
+      <p class="lead">Platform administrators must use an authenticator app (such as Google Authenticator,
+        Microsoft Authenticator or 1Password). Add this account, then enter the code it shows.</p>
+      <label for="mfa-secret">Setup key</label>
+      <input type="text" id="mfa-secret" readonly autocomplete="off">
+      <p class="link-row"><a id="mfa-otpauth" href="#">Open in your authenticator app</a></p>
+      <label for="mfa-enroll-code">Code from the app</label>
+      <input type="text" id="mfa-enroll-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12">
+      <button type="submit" class="btn" id="mfa-enroll-btn">Turn on two-step verification</button>
+      <div class="status" id="mfa-enroll-status" role="alert" aria-live="assertive"></div>
+    </form>
+    <div id="mfa-codes" class="hidden">
+      <h2>Save your recovery codes</h2>
+      <p class="lead">Each code works once if you lose your authenticator. They won't be shown again — store
+        them in your password manager.</p>
+      <ul id="mfa-codes-list"></ul>
+      <label><input type="checkbox" id="mfa-codes-saved"> I have saved these codes</label>
+      <button type="button" class="btn" id="mfa-codes-done" disabled>Continue</button>
+    </div>
     <p class="link-row"><a href="reset-password.html">Forgot your password?</a></p>
     <p class="link-row">New to Jantar AI? <a href="signup.html">Create an account</a></p>
   </div>
@@ -92,8 +124,97 @@
     }
     passwordField.value = "";
     JantarApi.setCsrf(result.data.csrf_token);
+    if (result.data.mfa === "verify") { showMfa("mfa-verify-form", "mfa-code"); return; }
+    if (result.data.mfa === "enroll") { startEnrollment(); return; }
     window.location.assign("admin.html");
   });
+
+  // --- Receptionist Task 19: MFA step for platform admins -----------------------
+  // Every value from the server is set with textContent / value / href only.
+  function showMfa(id, focusId) {
+    document.getElementById("login-form").classList.add("hidden");
+    ["mfa-verify-form", "mfa-enroll-form", "mfa-codes"].forEach(function (other) {
+      document.getElementById(other).classList.toggle("hidden", other !== id);
+    });
+    if (focusId) document.getElementById(focusId).focus();
+  }
+
+  var usingRecovery = false;
+  document.getElementById("mfa-use-recovery").addEventListener("click", function () {
+    usingRecovery = !usingRecovery;
+    ["mfa-recovery", "mfa-recovery-label"].forEach(function (id) { document.getElementById(id).classList.toggle("hidden", !usingRecovery); });
+    ["mfa-code", "mfa-code-label"].forEach(function (id) { document.getElementById(id).classList.toggle("hidden", usingRecovery); });
+    this.textContent = usingRecovery ? "Use an authenticator code instead" : "Use a recovery code instead";
+    document.getElementById(usingRecovery ? "mfa-recovery" : "mfa-code").focus();
+  });
+
+  document.getElementById("mfa-verify-form").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var status = document.getElementById("mfa-verify-status");
+    var field = document.getElementById(usingRecovery ? "mfa-recovery" : "mfa-code");
+    var value = field.value.trim();
+    if (!value) { JantarApi.show(status, "Please enter a code."); return; }
+    var button = document.getElementById("mfa-verify-btn");
+    button.disabled = true;
+    var result = await JantarApi.request("POST", "/auth/mfa/verify",
+      usingRecovery ? { recovery_code: value } : { code: value }, { csrf: true });
+    button.disabled = false;
+    field.value = "";
+    if (!result.ok) { JantarApi.show(status, result.message); return; }
+    JantarApi.setCsrf(result.data.csrf_token);
+    window.location.assign("admin.html");
+  });
+
+  async function startEnrollment() {
+    showMfa("mfa-enroll-form", "mfa-enroll-code");
+    var status = document.getElementById("mfa-enroll-status");
+    var result = await JantarApi.request("POST", "/auth/mfa/enroll/start", {}, { csrf: true });
+    if (!result.ok) { JantarApi.show(status, result.message); return; }
+    document.getElementById("mfa-secret").value = result.data.secret;
+    document.getElementById("mfa-otpauth").href = result.data.otpauth_uri;
+  }
+
+  document.getElementById("mfa-enroll-form").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var status = document.getElementById("mfa-enroll-status");
+    var field = document.getElementById("mfa-enroll-code");
+    if (!field.value.trim()) { JantarApi.show(status, "Please enter the code from your app."); return; }
+    var button = document.getElementById("mfa-enroll-btn");
+    button.disabled = true;
+    var result = await JantarApi.request("POST", "/auth/mfa/enroll/confirm", { code: field.value.trim() }, { csrf: true });
+    button.disabled = false;
+    field.value = "";
+    if (!result.ok) { JantarApi.show(status, result.message); return; }
+    JantarApi.setCsrf(result.data.csrf_token);
+    document.getElementById("mfa-secret").value = "";
+    var list = document.getElementById("mfa-codes-list");
+    list.textContent = "";
+    result.data.recovery_codes.forEach(function (code) {
+      var item = document.createElement("li");
+      item.textContent = code;
+      list.appendChild(item);
+    });
+    showMfa("mfa-codes");
+  });
+
+  document.getElementById("mfa-codes-saved").addEventListener("change", function () {
+    document.getElementById("mfa-codes-done").disabled = !this.checked;
+  });
+  document.getElementById("mfa-codes-done").addEventListener("click", function () {
+    document.getElementById("mfa-codes-list").textContent = "";
+    window.location.assign("admin.html");
+  });
+
+  // A platform admin who reloads mid-MFA (or arrives from the dashboard) resumes the step.
+  if (new URLSearchParams(window.location.search).get("mfa") === "1") {
+    JantarApi.refreshCsrf().then(function () {
+      return JantarApi.request("GET", "/auth/mfa/status");
+    }).then(function (result) {
+      if (result && result.ok && result.data.required && !result.data.verified) {
+        if (result.data.enrolled) showMfa("mfa-verify-form", "mfa-code"); else startEnrollment();
+      }
+    });
+  }
 })();
 </script>
 </body>

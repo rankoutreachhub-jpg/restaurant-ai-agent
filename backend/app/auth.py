@@ -49,7 +49,8 @@ from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
 from sqlalchemy.orm import Session
 
-from . import config, models
+from . import config, mfa, models
+from .audit import record_audit_event
 from .admin_keys import split_key, verify_secret
 from .client_ip import client_ip
 from .csrf import verify_csrf
@@ -101,6 +102,10 @@ class AdminIdentity:
     platform_role: Optional[str] = None
     auth_method: str = AUTH_SUPERADMIN_KEY
     session_db_id: Optional[int] = None
+    # Receptionist Task 19: a platform admin's session that has not passed MFA
+    # yet. It carries NO privileges -- it can only enroll/verify MFA, list its
+    # own sessions or sign out (app/routers/mfa.py).
+    mfa_pending: bool = False
 
     @property
     def is_platform_support(self) -> bool:
@@ -175,6 +180,12 @@ def _resolve_scoped_admin(db: Session, api_key: str) -> Optional[AdminIdentity]:
 
 def _identity_for_session(session_row: models.AdminSession, admin_user: models.AdminUser) -> AdminIdentity:
     platform_role = admin_user.platform_role if admin_user.platform_role in (SUPER_ADMIN, SUPPORT_ADMIN) else None
+    if platform_role is not None and session_row.mfa_verified_at is None:
+        # Password only: nothing until MFA (app/mfa.py) -- not the platform
+        # role, and not any restaurant grant the account may also hold.
+        return AdminIdentity(is_superadmin=False, admin_user_id=admin_user.id, label=admin_user.label,
+                             allowed_restaurant_ids=frozenset(), restaurant_roles=(), platform_role=None,
+                             auth_method=AUTH_SESSION, session_db_id=session_row.id, mfa_pending=True)
     is_superadmin = platform_role == SUPER_ADMIN
     return AdminIdentity(
         is_superadmin=is_superadmin,
@@ -196,7 +207,10 @@ def resolve_session_identity(request: Request, db: Session) -> Optional[AdminIde
     resolved = resolve_session(db, request.cookies.get(SESSION_COOKIE_NAME))
     if resolved is None:
         return None
-    return _identity_for_session(*resolved)
+    session_row, admin_user = resolved
+    if admin_user.platform_role in (SUPER_ADMIN, SUPPORT_ADMIN) and mfa.pending_session_expired(session_row):
+        return None                              # MFA not completed in time: sign in again
+    return _identity_for_session(session_row, admin_user)
 
 
 def get_current_admin(
@@ -216,6 +230,19 @@ def get_current_admin(
     requests on that path additionally require a valid CSRF token (403)."""
     if api_key:
         if _matches_configured_key(api_key):
+            if not config.STATIC_ADMIN_KEY_ALLOWED:
+                # Receptionist Task 19: in staging/production the shared key is
+                # not a sign-in -- super admins use password + MFA. Rejected
+                # exactly like a wrong key, so it reveals nothing.
+                logger.warning("Static admin key refused: APP_ENV=%s requires individual MFA sign-in "
+                               "(client=%s path=%s)", config.APP_ENV, client_ip(request), request.url.path)
+                raise _unauthorized()
+            if config.IS_DEPLOYED_ENV:
+                logger.warning("BREAK-GLASS: static admin key used (client=%s path=%s)",
+                               client_ip(request), request.url.path)
+                record_audit_event(db, "auth.break_glass_key_used", actor_type=AUTH_SUPERADMIN_KEY,
+                                   details={"path": request.url.path[:200]})
+                db.commit()
             return AdminIdentity(is_superadmin=True, auth_method=AUTH_SUPERADMIN_KEY)
         scoped_identity = _resolve_scoped_admin(db, api_key)
         if scoped_identity is not None:

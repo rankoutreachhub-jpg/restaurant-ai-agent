@@ -489,6 +489,20 @@ if IS_DEPLOYED_ENV:
     DISABLE_DOCS = True
 MIN_DEPLOYED_SECRET_LENGTH = 32
 
+# --- Platform-admin MFA (Receptionist Task 19; see app/mfa.py) ----------------
+# MFA_ENCRYPTION_KEY encrypts TOTP secrets at rest (AES-256-GCM). Required (32+
+# characters) when APP_ENV is staging/production. MFA_ENCRYPTION_KEY_PREVIOUS
+# keeps already-enrolled authenticators readable during a key rotation. In
+# development an unset key falls back to one derived from ADMIN_API_KEY.
+MFA_ENCRYPTION_KEY = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
+MFA_ENCRYPTION_KEY_PREVIOUS = os.getenv("MFA_ENCRYPTION_KEY_PREVIOUS", "").strip()
+# The shared static ADMIN_API_KEY is NOT a production sign-in: with APP_ENV
+# staging/production it grants nothing, so super admins sign in individually
+# with password + TOTP. ADMIN_API_KEY_BREAK_GLASS=true re-enables it for an
+# emergency only -- every use is logged and audit-recorded. Leave it unset.
+ADMIN_API_KEY_BREAK_GLASS = os.getenv("ADMIN_API_KEY_BREAK_GLASS", "").strip().lower() in ("1", "true", "yes")
+STATIC_ADMIN_KEY_ALLOWED = (not IS_DEPLOYED_ENV) or ADMIN_API_KEY_BREAK_GLASS
+
 # Outbound Gemini calls (Receptionist Task 18): without a timeout a hung
 # request would hold a server worker thread indefinitely.
 GEMINI_TIMEOUT_SECONDS = 30
@@ -496,7 +510,8 @@ GEMINI_TIMEOUT_SECONDS = 30
 
 def deployed_environment_problems(app_env, database_url, admin_api_key, admin_api_key_previous,
                                   activation_secret, frontend_base_url, whatsapp_access_token,
-                                  whatsapp_app_secret, paddle_checkout_secret, paddle_webhook_secret):
+                                  whatsapp_app_secret, paddle_checkout_secret, paddle_webhook_secret,
+                                  mfa_encryption_key=None):
     """Settings that must never reach staging/production. Pure function so the
     rules are unit-tested without restarting the process. Never echoes a
     secret's value -- only which setting is wrong."""
@@ -523,6 +538,9 @@ def deployed_environment_problems(app_env, database_url, admin_api_key, admin_ap
     if whatsapp_access_token and not whatsapp_app_secret:
         problems.append("WHATSAPP_ACCESS_TOKEN is set but WHATSAPP_APP_SECRET is not: every incoming WhatsApp "
                         "webhook would be rejected as unsigned.")
+    if mfa_encryption_key is not None and len(mfa_encryption_key) < MIN_DEPLOYED_SECRET_LENGTH:
+        problems.append(f"APP_ENV={app_env} requires MFA_ENCRYPTION_KEY (at least {MIN_DEPLOYED_SECRET_LENGTH} "
+                        "random characters): it encrypts platform admins' authenticator secrets.")
     if paddle_checkout_secret and not paddle_webhook_secret:
         problems.append("PADDLE_CHECKOUT_TOKEN_SECRET is set but PADDLE_WEBHOOK_SECRET is not: Paddle "
                         "subscription webhooks would all be rejected, so payments would never activate plans.")
@@ -643,7 +661,11 @@ def validate_config():
         problems.append(DEMO_CHAT_CONFIG_PROBLEM)
     problems.extend(deployed_environment_problems(
         APP_ENV, DATABASE_URL, ADMIN_API_KEY, ADMIN_API_KEY_PREVIOUS, ACTIVATION_TOKEN_SECRET, FRONTEND_BASE_URL,
-        WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, PADDLE_CHECKOUT_TOKEN_SECRET, PADDLE_WEBHOOK_SECRET))
+        WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, PADDLE_CHECKOUT_TOKEN_SECRET, PADDLE_WEBHOOK_SECRET,
+        MFA_ENCRYPTION_KEY))
+    if IS_DEPLOYED_ENV and ADMIN_API_KEY_BREAK_GLASS:
+        print("WARNING: ADMIN_API_KEY_BREAK_GLASS is on: the shared static admin key grants super-admin access "
+              "without MFA. Use only for an emergency, then remove it. Every use is audit-recorded.")
     if APP_ENV == "development" and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_ENVIRONMENT_NAME")):
         print("WARNING: running on Railway with APP_ENV unset (development). Set APP_ENV=production "
               "(or staging) so unsafe defaults are refused at startup. See backend/.env.example.")

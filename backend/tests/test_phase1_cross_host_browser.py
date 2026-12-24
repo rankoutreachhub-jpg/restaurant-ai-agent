@@ -167,6 +167,20 @@ def _sign_in(page, owner):
     with page.expect_response(f"{API}/auth/login") as login_info:
         page.click("#login-btn")
     assert login_info.value.status == 200
+    from phase1_support import MFA_STATE, mfa_code_for
+    if owner["email"] in MFA_STATE:
+        # Receptionist Task 19: platform admins finish MFA on the real page,
+        # with a genuine code (tests/phase1_support.py keeps their secret).
+        page.wait_for_selector("#mfa-verify-form", state="visible")
+        answer = mfa_code_for(owner["email"])
+        if "recovery_code" in answer:
+            page.click("#mfa-use-recovery")
+            page.fill("#mfa-recovery", answer["recovery_code"])
+        else:
+            page.fill("#mfa-code", answer["code"])
+        with page.expect_response(f"{API}/auth/mfa/verify") as verify_info:
+            page.click("#mfa-verify-btn")
+        assert verify_info.value.status == 200, verify_info.value.text()
     page.wait_for_url(f"{FRONTEND}/admin.html")
     page.wait_for_selector("#app-view", state="visible")
     # Test-side inspection of the browser's cookie jar (not page JS).
@@ -309,3 +323,69 @@ def test_reloaded_dashboard_refetches_token_and_survives_rotation(context, owner
     assert status == 200
     assert page.evaluate("window.JantarApi.getCsrf()") == rotated
     assert page.evaluate("document.cookie") == ""
+
+
+# --- Receptionist Task 19: platform-admin MFA through the real pages ----------------------
+
+def _platform_admin(enrolled):
+    db = SessionLocal()
+    email = unique_email("browser-super")
+    user_id = create_password_user(db, email, PASSWORD, platform_role="super_admin", mfa_enrolled=enrolled)
+    db.close()
+    return {"email": email, "id": user_id}
+
+
+def _password_step(page, admin):
+    page.goto(f"{FRONTEND}/login.html")
+    page.fill("#email", admin["email"])
+    page.fill("#password", PASSWORD)
+    with page.expect_response(f"{API}/auth/login") as login_info:
+        page.click("#login-btn")
+    assert login_info.value.status == 200
+
+
+def test_platform_admin_enrolls_mfa_on_the_login_page_then_reaches_the_dashboard(context):
+    from app import mfa
+    admin = _platform_admin(enrolled=False)
+    page = context.new_page()
+    _password_step(page, admin)
+    page.wait_for_selector("#mfa-enroll-form", state="visible")
+    assert page.is_hidden("#login-form")
+    # Before MFA, the browser's session has no platform access at all.
+    assert _fetch_status(page, "GET", "/admin/platform/restaurants") == 403
+    page.wait_for_function("() => document.getElementById('mfa-secret').value.length >= 32")
+    secret = page.input_value("#mfa-secret")
+    assert page.get_attribute("#mfa-otpauth", "href").startswith("otpauth://totp/")
+    page.fill("#mfa-enroll-code", "000000")
+    page.click("#mfa-enroll-btn")
+    page.wait_for_function("() => document.getElementById('mfa-enroll-status').textContent.length > 0")
+    page.fill("#mfa-enroll-code", mfa.totp_at(secret, mfa.current_step()))
+    with page.expect_response(f"{API}/auth/mfa/enroll/confirm") as confirm:
+        page.click("#mfa-enroll-btn")
+    assert confirm.value.status == 200
+    page.wait_for_selector("#mfa-codes", state="visible")
+    assert page.locator("#mfa-codes-list li").count() == mfa.RECOVERY_CODE_COUNT
+    assert page.is_disabled("#mfa-codes-done")
+    assert page.input_value("#mfa-secret") == ""                   # secret cleared from the page
+    page.check("#mfa-codes-saved")
+    page.click("#mfa-codes-done")
+    page.wait_for_url(f"{FRONTEND}/admin.html")
+    page.wait_for_selector("#app-view", state="visible")
+    assert _fetch_status(page, "GET", "/admin/platform/restaurants") == 200
+
+
+def test_unfinished_mfa_on_the_dashboard_is_sent_back_to_the_code_step(context):
+    from phase1_support import mfa_code_for
+    admin = _platform_admin(enrolled=True)
+    page = context.new_page()
+    _password_step(page, admin)
+    page.wait_for_selector("#mfa-verify-form", state="visible")
+    page.goto(f"{FRONTEND}/admin.html")                           # skip the code step
+    page.wait_for_url(f"{FRONTEND}/login.html?mfa=1")
+    page.wait_for_selector("#mfa-verify-form", state="visible")
+    page.fill("#mfa-code", mfa_code_for(admin["email"])["code"])
+    with page.expect_response(f"{API}/auth/mfa/verify") as verify:
+        page.click("#mfa-verify-btn")
+    assert verify.value.status == 200
+    page.wait_for_url(f"{FRONTEND}/admin.html")
+    page.wait_for_selector("#app-view", state="visible")

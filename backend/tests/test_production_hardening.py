@@ -29,7 +29,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 GOOD = dict(app_env="production", database_url="postgresql://u:p@db.internal:5432/jantar",
             admin_api_key="k" * 40, admin_api_key_previous="", activation_secret="a" * 40,
             frontend_base_url="https://jantarai.com", whatsapp_access_token="", whatsapp_app_secret="",
-            paddle_checkout_secret="", paddle_webhook_secret="")
+            paddle_checkout_secret="", paddle_webhook_secret="", mfa_encryption_key="e" * 40)
 
 
 # --- Deployed-environment rules (pure function) --------------------------------------
@@ -55,6 +55,8 @@ def test_a_complete_production_configuration_passes():
     ({"whatsapp_access_token": "EAAtoken"}, "WHATSAPP_APP_SECRET"),
     ({"paddle_checkout_secret": "pcs"}, "PADDLE_WEBHOOK_SECRET"),
     ({"app_env": "prod"}, "APP_ENV must be one of"),
+    ({"mfa_encryption_key": ""}, "MFA_ENCRYPTION_KEY"),          # Receptionist Task 19
+    ({"mfa_encryption_key": "short"}, "MFA_ENCRYPTION_KEY"),
 ])
 def test_unsafe_production_settings_are_refused(override, fragment):
     problems = config.deployed_environment_problems(**{**GOOD, **override})
@@ -73,7 +75,7 @@ def test_problem_messages_never_contain_secret_values():
 # --- The real process ----------------------------------------------------------------------
 
 def _start(tmp_path, **env):
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("APP_ENV", "DATABASE_URL", "ADMIN_API_KEY",
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("APP_ENV", "DATABASE_URL", "ADMIN_API_KEY", "MFA_",
                                                                     "ACTIVATION_TOKEN", "FRONTEND_BASE_URL",
                                                                     "WHATSAPP_", "PADDLE_", "DISABLE_DOCS"))}
     base.update({"GEMINI_API_KEY": "AIzaPRODTESTKEY000000000000000000000", "LOG_DIR": str(tmp_path),
@@ -99,7 +101,7 @@ def test_production_with_safe_settings_starts_with_docs_switched_off(tmp_path):
     result = _start(tmp_path, APP_ENV="production", ADMIN_API_KEY="p" * 40,
                     DATABASE_URL="postgresql://jantar:pw@127.0.0.1:1/jantar_not_contacted",
                     ACTIVATION_TOKEN_SECRET="s" * 40, FRONTEND_BASE_URL="https://jantarai.com",
-                    ALLOWED_ORIGINS="https://jantarai.com")
+                    ALLOWED_ORIGINS="https://jantarai.com", MFA_ENCRYPTION_KEY="m" * 40)
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
     assert "RESULT 404 404" in result.stdout
 

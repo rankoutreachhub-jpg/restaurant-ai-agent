@@ -331,6 +331,8 @@ class AdminMeOut(BaseModel):
     platform_permissions: Optional[List[str]] = None
     auth_method: Optional[str] = None
     email: Optional[str] = None
+    # Receptionist Task 19: signed in with a password but MFA still to do.
+    mfa_pending: bool = False
 
 
 class AuditEventOut(BaseModel):
@@ -789,6 +791,10 @@ class AuthSessionOut(BaseModel):
     restaurant_ids: List[int]
     restaurant_access: List[RestaurantAccessOut]
     platform_role: Optional[str] = None
+    # Receptionist Task 19: "not_required" (restaurant users), "verify" or
+    # "enroll" (a platform admin who must complete MFA before this session
+    # carries any privilege), or "verified".
+    mfa: Literal["not_required", "verify", "enroll", "verified"] = "not_required"
 
 
 class ActivateOut(AuthSessionOut):
@@ -1187,3 +1193,40 @@ class InventoryProposalOut(BaseModel):
 class InventoryAssistantOut(BaseModel):
     reply: str
     proposals: List[InventoryProposalOut]
+
+
+# --- Platform-admin MFA (Receptionist Task 19) ------------------------------------
+
+class MfaStatusOut(BaseModel):
+    required: bool
+    enrolled: bool
+    verified: bool
+    recovery_codes_remaining: Optional[int] = None
+
+
+class MfaEnrollStartOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class MfaCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=12)
+
+
+class MfaVerifyIn(BaseModel):
+    code: Optional[str] = Field(default=None, min_length=6, max_length=12)
+    recovery_code: Optional[str] = Field(default=None, min_length=8, max_length=40)
+
+    @model_validator(mode="after")
+    def _exactly_one(self):
+        if bool(self.code) == bool(self.recovery_code):
+            raise ValueError("Give either an authenticator code or a recovery code.")
+        return self
+
+
+class MfaRecoveryCodesOut(BaseModel):
+    recovery_codes: List[str]
+
+
+class MfaEnrolledOut(AuthSessionOut):
+    recovery_codes: List[str]

@@ -3337,6 +3337,10 @@ async function tryResumeSession() {
   if (!response.ok || adminKey) return;
   const me = await response.json();
   if (me.auth_method !== "session") return;
+  // Receptionist Task 19: a platform admin who signed in with a password but
+  // hasn't finished two-step verification has NO access yet (the server
+  // enforces this); send them back to finish it.
+  if (me.mfa_pending) { window.location.assign("login.html?mfa=1"); return; }
   // The CSRF token lives only in page memory, so a freshly loaded page
   // always fetches it — it can never read the API host's cookie itself.
   await window.JantarApi.refreshCsrf();

@@ -30,12 +30,13 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from .. import models, schemas
+from .. import mfa, models, schemas
 from ..account_provisioning import attempt_activation_send_in_new_session, request_activation_resend
 from ..admin_keys import generate_key
 from ..audit import record_audit_event
 from ..auth import AdminIdentity, get_current_admin, require_platform_access
 from ..database import get_db
+from ..login_protection import revoke_trusted_devices
 from ..onboarding_status import compute_onboarding_statuses, compute_restaurant_onboarding_status
 
 from ..paddle_webhooks import event_payload, reconcile_unassociated_event, restaurant_indicated_by_event
@@ -458,6 +459,50 @@ def rotate_admin_user_key(
     logger.info("Admin user key rotated (id=%s new_key_id=%s)", admin_user.id, key_id)
 
     return {**_admin_user_out(admin_user), "api_key": plaintext_key}
+
+
+# =========================================================
+# SESSIONS AND MFA (Receptionist Task 19)
+# =========================================================
+
+@router.post("/admin-users/{admin_user_id}/revoke-sessions", response_model=schemas.GenericMessageOut)
+def revoke_admin_user_sessions(
+    admin_user_id: int,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """Signs the user out everywhere (every session and trusted device)."""
+    admin_user = _get_admin_user_or_404(db, admin_user_id)
+    revoked = revoke_all_sessions(db, admin_user.id)
+    revoke_trusted_devices(db, admin_user.id)
+    record_audit_event(db, "platform.admin_sessions_revoked", actor=current_admin,
+                       details={"admin_user_id": admin_user.id, "sessions_revoked": revoked})
+    db.commit()
+    logger.info("Admin user sessions revoked (id=%s count=%s)", admin_user.id, revoked)
+    return {"message": f"Signed out of {revoked} session(s)."}
+
+
+@router.post("/admin-users/{admin_user_id}/reset-mfa", response_model=schemas.GenericMessageOut)
+def reset_admin_user_mfa(
+    admin_user_id: int,
+    db: Session = Depends(get_db),
+    current_admin: AdminIdentity = Depends(get_current_admin),
+):
+    """For an admin who lost their authenticator AND recovery codes: removes
+    their MFA and signs them out everywhere; at their next password sign-in
+    they must enroll again. Never your own account -- that would let a stolen
+    session replace the authenticator."""
+    admin_user = _get_admin_user_or_404(db, admin_user_id)
+    if current_admin.admin_user_id == admin_user.id:
+        raise HTTPException(status_code=409, detail="Another super admin must reset your MFA.")
+    mfa.reset(db, admin_user.id)
+    revoked = revoke_all_sessions(db, admin_user.id)
+    revoke_trusted_devices(db, admin_user.id)
+    record_audit_event(db, "platform.admin_mfa_reset", actor=current_admin,
+                       details={"admin_user_id": admin_user.id, "sessions_revoked": revoked})
+    db.commit()
+    logger.info("Admin user MFA reset (id=%s)", admin_user.id)
+    return {"message": "MFA reset. They must set it up again at their next sign-in."}
 
 
 # =========================================================

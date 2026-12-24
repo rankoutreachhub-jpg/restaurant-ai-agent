@@ -22,7 +22,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from .. import config, email_client, models, schemas
+from .. import mfa, config, email_client, models, schemas
 from ..audit import ACTOR_ANONYMOUS, record_audit_event
 from ..auth import AUTH_SESSION, AdminIdentity, get_current_admin, resolve_session_identity
 from ..csrf import require_trusted_origin, verify_csrf
@@ -60,22 +60,29 @@ def normalize_email(email: str) -> str:
 
 
 def start_authenticated_session(
-    db: Session, user: models.AdminUser, request: Request, response: Response
+    db: Session, user: models.AdminUser, request: Request, response: Response, *, mfa_verified: bool = False
 ) -> schemas.AuthSessionOut:
     """Creates a revocable AdminSession, sets the session + CSRF cookies on
     `response`, and returns the body the frontend needs (including the
     CSRF token, which frontend JavaScript cannot read from the API host's
     host-only cookie). Caller commits."""
-    cookie_value, _ = create_session(db, user, request.headers.get("user-agent"))
+    cookie_value, row = create_session(db, user, request.headers.get("user-agent"))
+    needs_mfa = mfa.mfa_required(user)
+    if needs_mfa and mfa_verified:
+        row.mfa_verified_at = utcnow()
     csrf_token = new_csrf_token()
     set_auth_cookies(response, cookie_value, csrf_token)
     mark_no_store(response)
-    access = sorted((a.restaurant_id, a.role) for a in user.restaurant_access)
+    # A session still waiting for MFA confers no access, so it lists none.
+    access = [] if (needs_mfa and not mfa_verified) else sorted((a.restaurant_id, a.role)
+                                                                for a in user.restaurant_access)
     return schemas.AuthSessionOut(
         csrf_token=csrf_token,
         restaurant_ids=[rid for rid, _ in access],
         restaurant_access=[schemas.RestaurantAccessOut(restaurant_id=rid, role=role) for rid, role in access],
         platform_role=user.platform_role,
+        mfa=("not_required" if not needs_mfa else "verified" if mfa_verified
+             else "verify" if mfa.is_enrolled(db, user.id) else "enroll"),
     )
 
 
@@ -235,6 +242,8 @@ def change_password(
     (password_updated_at also invalidates any session created before it);
     this browser then gets a brand-new session and CSRF token."""
     _require_session(current_admin)
+    if current_admin.mfa_pending:
+        raise HTTPException(status_code=403, detail="Complete MFA before changing your password.")
     mark_no_store(response)
     user = db.query(models.AdminUser).filter(models.AdminUser.id == current_admin.admin_user_id).one()
     device = ensure_sign_in_allowed(db, request, user.email, user)
@@ -255,7 +264,8 @@ def change_password(
     revoke_trusted_devices(db, user.id)
     if device is not None:
         db.expunge(device)  # bulk-deleted above; never reuse the stale object
-    body = start_authenticated_session(db, user, request, response)
+    # The browser already passed MFA in this session, so its replacement keeps that.
+    body = start_authenticated_session(db, user, request, response, mfa_verified=True)
     remember_device(db, response, user, None)
     record_audit_event(db, "auth.password_changed", actor=current_admin, details={"sessions_revoked": revoked})
     db.commit()

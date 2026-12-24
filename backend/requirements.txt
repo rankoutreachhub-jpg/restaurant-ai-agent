@@ -10,5 +10,6 @@ alembic==1.19.2
 psycopg2-binary==2.9.12
 httpx==0.28.1
 argon2-cffi==25.1.0
+cryptography==51.0.1
 sentry-sdk==2.68.1
 tzdata==2026.4

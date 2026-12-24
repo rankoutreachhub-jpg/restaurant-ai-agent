@@ -66,6 +66,7 @@ def get_current_admin_identity(
         platform_permissions=(sorted(READ_ONLY_PERMISSIONS) if current_admin.is_platform_support else None),
         auth_method=current_admin.auth_method,
         email=email,
+        mfa_pending=current_admin.mfa_pending,
     )
 
 

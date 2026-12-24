@@ -177,12 +177,53 @@ def activate(client, token, password, confirm=None):
     )
 
 
-def login(client, email, password):
-    return client.post("/auth/login", json={"email": email, "password": password}, headers={"Origin": ORIGIN})
+# Receptionist Task 19: platform admins must pass MFA. Fixture platform users
+# get an enrolled authenticator (secret + recovery codes kept here, test-side
+# only), and login() completes the REAL MFA step with a genuine code -- the
+# enforcement itself is never bypassed. tests/test_platform_mfa.py covers
+# enrollment from scratch and every failure path.
+MFA_STATE = {}
 
 
-def create_password_user(db, email, password, *, restaurant_roles=(), platform_role=None, is_active=True):
-    """Direct DB fixture setup for RBAC/tenant tests (not an API path)."""
+def mfa_code_for(email):
+    """A TOTP code for a time step not used yet (replay protection is real),
+    or a single-use recovery code when every step in the window is used."""
+    from app import mfa
+    from app.database import SessionLocal
+
+    state = MFA_STATE[email]
+    db = SessionLocal()
+    try:
+        user = db.query(models.AdminUser).filter_by(email=email).one()
+        row = db.get(models.AdminMfa, user.id)
+        last = row.last_used_step if row is not None and row.last_used_step is not None else -1
+    finally:
+        db.close()
+    now = mfa.current_step()
+    for step in range(now - mfa.WINDOW_STEPS, now + mfa.WINDOW_STEPS + 1):
+        if step > last:
+            return {"code": mfa.totp_at(state["secret"], step)}
+    return {"recovery_code": state["recovery_codes"].pop()}
+
+
+def complete_mfa(client, email, csrf_token):
+    return client.post("/auth/mfa/verify", json=mfa_code_for(email),
+                       headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token})
+
+
+def login(client, email, password, *, complete_mfa_step=True):
+    response = client.post("/auth/login", json={"email": email, "password": password}, headers={"Origin": ORIGIN})
+    if (complete_mfa_step and response.status_code == 200 and response.json().get("mfa") == "verify"
+            and email in MFA_STATE):
+        return complete_mfa(client, email, response.json()["csrf_token"])
+    return response
+
+
+def create_password_user(db, email, password, *, restaurant_roles=(), platform_role=None, is_active=True,
+                         mfa_enrolled=True):
+    """Direct DB fixture setup for RBAC/tenant tests (not an API path).
+    A platform user is given an enrolled authenticator unless mfa_enrolled=False."""
+    from app import mfa
     from app.admin_keys import generate_key
     from app.password_hashing import hash_password
     from app.signup_tokens import utcnow
@@ -197,5 +238,11 @@ def create_password_user(db, email, password, *, restaurant_roles=(), platform_r
     db.flush()
     for restaurant_id, role in restaurant_roles:
         db.add(models.AdminRestaurantAccess(admin_user_id=user.id, restaurant_id=restaurant_id, role=role))
+    if platform_role and mfa_enrolled:
+        secret = mfa.new_secret()
+        db.add(models.AdminMfa(admin_user_id=user.id, secret_ciphertext=mfa.encrypt_secret(secret, user.id),
+                               enabled_at=utcnow(), created_at=utcnow(), updated_at=utcnow()))
+        codes = mfa.new_recovery_codes(db, user.id)
+        MFA_STATE[email] = {"secret": secret, "recovery_codes": codes}
     db.commit()
     return user.id

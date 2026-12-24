@@ -728,6 +728,10 @@ class AdminSession(Base):
     revoked_at = Column(DateTime, nullable=True)
     last_seen_at = Column(DateTime, nullable=True)
     user_agent = Column(String, nullable=True)
+    # Receptionist Task 19: set once this session has passed TOTP / recovery-code
+    # MFA. Platform users (super admin, platform support) get no privileges
+    # from a session until it is set (app/mfa.py, app/auth.py).
+    mfa_verified_at = Column(DateTime, nullable=True)
 
     admin_user = relationship("AdminUser", back_populates="sessions")
 
@@ -1046,3 +1050,35 @@ class OrderStockDeduction(Base):
     unmapped_items = Column(Text, nullable=True)                  # JSON list of item names with no recipe
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     restored_at = Column(DateTime, nullable=True)
+
+
+# --- Platform-admin MFA (Receptionist Task 19; see app/mfa.py) -------------------
+
+class AdminMfa(Base):
+    """One TOTP authenticator per admin user. The secret is stored only
+    encrypted (AES-256-GCM, bound to the user id). enabled_at is set when
+    enrollment is confirmed with a valid code. last_used_step blocks replay
+    of a code within its validity window. failed_attempts/locked_until
+    throttle guessing durably, across processes."""
+    __tablename__ = "admin_mfa"
+
+    admin_user_id = Column(Integer, ForeignKey("admin_users.id", ondelete="CASCADE"), primary_key=True)
+    secret_ciphertext = Column(String(500), nullable=False)
+    enabled_at = Column(DateTime, nullable=True)
+    last_used_step = Column(BigInteger, nullable=True)
+    failed_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    locked_until = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class AdminMfaRecoveryCode(Base):
+    """Single-use recovery codes, stored only as sha256 hashes."""
+    __tablename__ = "admin_mfa_recovery_codes"
+    __table_args__ = (UniqueConstraint("admin_user_id", "code_hash", name="uq_admin_mfa_recovery_user_code"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_user_id = Column(Integer, ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
