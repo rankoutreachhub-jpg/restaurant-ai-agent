@@ -595,6 +595,7 @@ let adminKey = null;
 let identity = null;       // { is_superadmin, restaurant_ids }
 let restaurants = [];      // superadmin: full list from /admin/platform/restaurants
 let currentRestaurantId = null;
+let tabChoices = 0;        // tab clicks so far (enterApp keeps a tab picked while it loads)
 
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
@@ -734,6 +735,9 @@ async function trySignIn(key) {
 }
 
 async function enterApp() {
+  // Task 19 fix: the dashboard is visible while the restaurant list loads; a
+  // tab clicked in that window must not be switched away when loading ends.
+  const tabChoicesAtStart = tabChoices;
   document.getElementById("login-view").style.display = "none";
   document.getElementById("app-view").style.display = "block";
   const isSupport = identity.platform_role === "support_admin";
@@ -774,6 +778,8 @@ async function enterApp() {
     showBillingUpdatedNotice = true;
     history.replaceState(null, "", window.location.pathname + window.location.search);
     setActiveTab("subscription");
+  } else if (tabChoices !== tabChoicesAtStart) {
+    loadActiveTab();          // keep the tab the user picked; reload it with the loaded restaurants
   } else {
     setActiveTab("restaurant");
   }
@@ -832,7 +838,7 @@ function loadActiveTab() {
 }
 
 document.querySelectorAll("#tabs button").forEach(btn => {
-  btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+  btn.addEventListener("click", () => { tabChoices += 1; setActiveTab(btn.dataset.tab); });
 });
 
 // ---------------------------------------------------------------

@@ -323,3 +323,31 @@ def test_the_superadmin_key_lives_only_in_this_tab(admin_headers, api_server, ad
         assert page.evaluate("sessionStorage.getItem('adminApiKey')") is None
     finally:
         context.close()
+
+
+def test_a_tab_clicked_while_the_dashboard_loads_stays_open(
+    client, admin_headers, second_restaurant, api_server, admin_page_server, page
+):
+    """Task 19 (CI run #117): the dashboard shows before its restaurant list
+    has loaded; a tab clicked in that window used to be switched back to the
+    Restaurant tab when loading finished. The first restaurant-list request
+    is held here until after the click, so the race happens every time."""
+    held = []
+
+    def hold_first(route):
+        if not held:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/admin/platform/restaurants", hold_first)
+    _sign_in(page, admin_page_server, admin_headers["X-Admin-API-Key"])
+    page.wait_for_function("() => true")
+    assert len(held) == 1                                   # still loading
+    _open_platform_tab(page)
+    held[0].continue_()
+    page.wait_for_function("() => document.querySelectorAll('#restaurant-select option').length > 0")
+    page.wait_for_timeout(300)                              # let enterApp finish
+    assert page.is_visible("#panel-platform")
+    assert "active" in page.get_attribute('#tabs button[data-tab="platform"]', "class")
+    assert not page.is_visible("#panel-restaurant")
