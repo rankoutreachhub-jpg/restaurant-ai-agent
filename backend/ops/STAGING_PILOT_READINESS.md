@@ -86,48 +86,8 @@ owner (or an operator they authorise).
   `railway run` against the staging service); the app never reads them.
 
 ### 2b. Owner checklist
-
-Staging backend (`api-staging.jantarai.com`, Railway staging service):
-
-| Setting | Value / where to get it |
-|---|---|
-| `APP_ENV` | `staging` |
-| `DATABASE_URL` | the staging PostgreSQL URL (never production) |
-| `ADMIN_API_KEY`, `ACTIVATION_TOKEN_SECRET`, `MFA_ENCRYPTION_KEY`, `PADDLE_CHECKOUT_TOKEN_SECRET` | each a new random 32+ character value (command above) |
-| `ADMIN_API_KEY_BREAK_GLASS` | leave unset |
-| `FRONTEND_BASE_URL` | `https://staging.jantarai.com` |
-| `ALLOWED_ORIGINS` | `https://staging.jantarai.com` |
-| `FORWARDED_ALLOW_IPS` | the Railway proxy addresses (see `.env.example`) |
-| `GEMINI_API_KEY` | Google AI Studio, API keys, a key used only for staging (`AIza…`) |
-| `RESEND_API_KEY` | Resend, API Keys, a new key with "sending access" (`re_…`) |
-| `EMAIL_FROM` | e.g. `Jantar AI <noreply@staging.jantarai.com>`; the domain must show *Verified* in Resend, Domains |
-| `WHATSAPP_ACCESS_TOKEN` | Meta Business, System users, token with `whatsapp_business_messaging` for the app |
-| `WHATSAPP_APP_SECRET` | Meta app dashboard, App settings, Basic, App secret |
-| `WHATSAPP_VERIFY_TOKEN` | any random string; the same value goes into Meta's webhook settings |
-| `PADDLE_ENVIRONMENT` | `sandbox` |
-| `PADDLE_PRICE_ID_STARTER`, `_GROWTH`, `_PRO` | the three monthly **sandbox** price ids (`pri_…`), Catalog, Products |
-| `PADDLE_WEBHOOK_SECRET` | Paddle sandbox, Developer tools, Notifications, the destination's secret key |
-| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare, Turnstile, a widget for `staging.jantarai.com` (not the dummy test keys) |
-| `SENTRY_DSN` | Sentry, a project for staging, Client Keys (DSN) |
-| `SENTRY_ENVIRONMENT` | `staging` (the app defaults to `production`) |
-
-Staging frontend (`staging.jantarai.com`, Vercel, staging scope only):
-`PADDLE_ENVIRONMENT=sandbox`, `PADDLE_CLIENT_TOKEN` (sandbox client-side
-token, starts `test_`), and the same three sandbox `PADDLE_PRICE_ID_*`.
-
-Checker only (where you run `ops/verify_integrations.py`):
-`PADDLE_SANDBOX_API_KEY` (sandbox API key with *prices: read*, starts
-`pdl_sdbx_`), `INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID` (the Meta **test**
-number's phone number id), `INTEGRATION_TEST_WHATSAPP_TO` (your own phone,
-added as a test recipient in Meta), optional `INTEGRATION_TEST_EMAIL_TO`
-(an inbox you own; otherwise Resend's test inbox `delivered@resend.dev`).
-
-External dashboard settings (needed for end-to-end, after an approved
-staging deploy): Meta webhook callback
-`https://api-staging.jantarai.com/webhooks/whatsapp` with the verify token
-and the `messages` field subscribed; Paddle sandbox notification destination
-`https://api-staging.jantarai.com/webhooks/paddle`; the test WhatsApp number
-registered to a synthetic test restaurant in the platform dashboard.
+The exact Railway staging configuration, in entry order, is in section 3
+below. Run the checks in 2c only once section 3 is complete.
 
 ### 2c. Running the checks
 1. `python ops/verify_integrations.py --config-only` makes no network call.
@@ -155,11 +115,105 @@ Not testable from a shell (needs the approved staging deploy): a Paddle
 sandbox checkout delivering a signed webhook to staging, and an inbound
 WhatsApp message reaching the staging webhook.
 
-## 3. Staging configuration checklist
-* `APP_ENV=staging`; PostgreSQL `DATABASE_URL`; `alembic upgrade head` succeeds.
-* `ADMIN_API_KEY` (32+), `ACTIVATION_TOKEN_SECRET` (32+), `MFA_ENCRYPTION_KEY` (32+).
-  The app refuses to start without them (`app/config.py`, `deployed_environment_problems`).
-* `FRONTEND_BASE_URL` and `ALLOWED_ORIGINS` = the staging frontend over https.
-* `FORWARDED_ALLOW_IPS` set to the proxy's addresses (see `.env.example`).
-* `GET /health` answers 200; the API docs are off in staging.
-* Backups: `ops/BACKUP_AND_RESTORE.md` (take one before the first migration).
+## 3. Railway staging setup (exact order)
+
+Project layout: a **staging** environment with its own PostgreSQL service
+(called `Postgres` below; use your service's exact name) and the backend
+service `pacific-victory`, deploying branch
+`claude/jantar-staging-pilot-readiness` from the repository root
+`Dockerfile`. The container runs `alembic upgrade head` and then starts
+uvicorn on Railway's `PORT`.
+
+Kinds: **secret**: never shown or shared; **config**: a non-secret value;
+**reference**: Railway fills it in from another service.
+
+Before you start, check that the environment picker at the top of the
+Railway dashboard says **staging** on every screen. Enter each variable on
+`pacific-victory`, Variables tab, in the staging environment only.
+
+### Step 1: required before the first deploy (the app refuses to start without them)
+| # | Variable | Kind | Value |
+|---|---|---|---|
+| 1 | `APP_ENV` | config | `staging` |
+| 2 | `DATABASE_URL` | reference | `${{Postgres.DATABASE_URL}}`, typed exactly so (with your Postgres service's name). This is the private-network URL; Railway's private network is scoped to this environment, so it cannot reach production's database. Never paste a URL, and never use `DATABASE_PUBLIC_URL`: the app refuses `*.rlwy.net` proxy addresses when `APP_ENV=staging`. |
+| 3 | `ADMIN_API_KEY` | secret | new random value (command below). In staging it no longer signs anyone in (MFA does), but it must still be 32+ characters. |
+| 4 | `ACTIVATION_TOKEN_SECRET` | secret | new random value |
+| 5 | `MFA_ENCRYPTION_KEY` | secret | new random value. Encrypts admins' authenticator secrets; changing or losing it means every platform admin must have MFA reset. To rotate later, move the old value to `MFA_ENCRYPTION_KEY_PREVIOUS` first. Keep a copy in your password manager. |
+| 6 | `FRONTEND_BASE_URL` | config | `https://staging.jantarai.com` |
+| 7 | `ALLOWED_ORIGINS` | config | `https://staging.jantarai.com` (exactly this; the localhost defaults are for development) |
+| 8 | `PADDLE_ENVIRONMENT` | config | `sandbox`. The app refuses to start on staging with anything else, and refuses live price ids in sandbox. |
+| 9 | `PADDLE_PRICE_ID_STARTER`, `PADDLE_PRICE_ID_GROWTH`, `PADDLE_PRICE_ID_PRO` | config | the three monthly prices from the Paddle **sandbox** account (`pri_` + 26 characters), all different. Required whenever `PADDLE_ENVIRONMENT=sandbox`. |
+| 10 | `GEMINI_API_KEY` | secret | a staging-only key from Google AI Studio (`AIza…`). The app needs it to start. |
+| 11 | `SENTRY_ENVIRONMENT` | config | `staging` (it defaults to `production`). Set it now even if Sentry comes later. |
+
+Generate each random secret on your own computer and paste it straight
+into Railway (a different value for each, never copied from production):
+```
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+### Step 2: leave unset on Railway
+| Variable | Why |
+|---|---|
+| `FORWARDED_ALLOW_IPS`, `TRUSTED_PROXY_CIDRS` | Railway publishes no stable proxy address range (see `.env.example`); trusting a guessed one would let visitors fake their IP. Never set `*`. |
+| `ADMIN_API_KEY_BREAK_GLASS`, `ADMIN_API_KEY_PREVIOUS`, `MFA_ENCRYPTION_KEY_PREVIOUS` | emergencies and rotations only |
+| `DISABLE_DOCS` | already forced off when `APP_ENV=staging` |
+| `DEMO_CHAT_RESTAURANT_ID` | optional; set to a synthetic test restaurant's id only if you want the public demo chat on staging |
+| `PORT`, `RAILWAY_*` | Railway sets these itself |
+| `BACKGROUND_JOBS_ENABLED`, `LOG_DIR`, `GEMINI_MODEL_NAME`, `WHATSAPP_API_VERSION`, `SIGNUP_EMAIL_HOURLY_BUDGET`, `SENTRY_TRACES_SAMPLE_RATE`, `WIDGET_PREVIEW_ORIGIN` | the defaults are correct |
+
+### Step 3: integrations (can be added after the first deploy; Railway then asks you to deploy the change)
+| Variable | Kind | Where it comes from |
+|---|---|---|
+| `RESEND_API_KEY` | secret | Resend, API Keys, a new key with sending access (`re_…`) |
+| `EMAIL_FROM` | config | e.g. `Jantar AI <noreply@staging.jantarai.com>`; the domain must be *Verified* in Resend, Domains |
+| `TURNSTILE_SITE_KEY` | config (public) | Cloudflare, Turnstile, a widget for `staging.jantarai.com` |
+| `TURNSTILE_SECRET_KEY` | secret | the same widget. Strongly recommended on Railway, because every visitor shares one per-IP rate-limit bucket there. Not Cloudflare's dummy test keys. |
+| `SENTRY_DSN` | secret | Sentry, a project for staging, Client Keys (DSN) |
+| `WHATSAPP_ACCESS_TOKEN` | secret | Meta Business settings, System users, a token with `whatsapp_business_messaging` |
+| `WHATSAPP_APP_SECRET` | secret | Meta app dashboard, App settings, Basic. **Required whenever the access token is set** (the app refuses to start otherwise). |
+| `WHATSAPP_VERIFY_TOKEN` | secret | a new random value; the same value goes into Meta's webhook settings |
+| `PADDLE_WEBHOOK_SECRET` | secret | Paddle **sandbox**, Developer tools, Notifications, the destination's secret key |
+| `PADDLE_CHECKOUT_TOKEN_SECRET` | secret | a new random value. Set it together with `PADDLE_WEBHOOK_SECRET` (the app refuses one without the other). |
+
+Paddle safety: use only the sandbox account (sandbox-vendors.paddle.com).
+The backend never calls the Paddle API, so no Paddle API key belongs on
+`pacific-victory`. The staging frontend (Vercel, staging scope) takes
+`PADDLE_ENVIRONMENT=sandbox`, the sandbox `PADDLE_CLIENT_TOKEN` (`test_…`;
+the page refuses a `live_` token in sandbox) and the same three price ids.
+
+### Step 4: domain and health check (owner)
+1. `pacific-victory`, Settings, Networking: add the custom domain
+   `api-staging.jantarai.com` and create the DNS record Railway shows.
+   The staging frontend is fixed to this address (`frontend/js/jantar-env.js`),
+   and sign-in cookies need it to share the `jantarai.com` site.
+2. Settings, Deploy: set the healthcheck path to `/health` (Railway ignores
+   the Dockerfile's own `HEALTHCHECK`).
+3. Deploy only after Step 1 is complete; the deploy log must end without
+   `STARTUP FAILED`, and `https://api-staging.jantarai.com/health` must answer.
+
+### Step 5: first super admin (after the first deploy)
+The static key does not work on staging, so create an individual admin
+from a shell inside the running staging container. The private
+`DATABASE_URL` is reachable there and not from your laptop:
+```
+railway ssh --service pacific-victory --environment staging
+python ops/platform_admin.py create --email you@yourcompany.example --role super_admin
+#   (asks for the password twice, without showing it or saving it in history)
+python ops/platform_admin.py list
+```
+Then sign in at `https://staging.jantarai.com/login.html` and set up MFA.
+Create a second super admin the same way (needed for MFA recovery).
+
+### Step 6: checker-only values (never on `pacific-victory`)
+Put these before the command when you run the checker
+(`railway run --environment staging …`), not in Railway:
+`PADDLE_SANDBOX_API_KEY` (secret; sandbox key with prices: read,
+`pdl_sdbx_…`), `INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID` (config; the
+Meta test number's id), `INTEGRATION_TEST_WHATSAPP_TO` (your own phone,
+a Meta test recipient), optional `INTEGRATION_TEST_EMAIL_TO`.
+`railway run` runs on your computer, where the private `DATABASE_URL` does
+not resolve. That is fine: the checker never opens the database.
+
+Also: take a backup before the first migration once real test data exists
+(`ops/BACKUP_AND_RESTORE.md`).

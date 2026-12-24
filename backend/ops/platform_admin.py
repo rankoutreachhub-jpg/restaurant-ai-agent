@@ -6,9 +6,9 @@ higher privilege than anything the app grants, so this is not an MFA bypass
 for anyone who doesn't already control the database.
 
   create   creates an individual super admin (or platform support) account.
-           The password is read from the environment variable named by
-           --password-env (12+ characters, the app's policy), never from the
-           command line. The account must enroll MFA at its first sign-in.
+           The password (12+ characters, the app's policy) is asked for
+           without echo, or read from the environment variable named by
+           --password-env; never from the command line. The account must enroll MFA at its first sign-in.
   list     lists platform-admin accounts and whether MFA is enrolled (never
            secrets).
   reset-mfa  removes an account's authenticator and recovery codes and
@@ -46,12 +46,21 @@ def _app():
             "utcnow": utcnow}
 
 
-def create(email, role, password_env, label=None):
+def _prompt_password():
+    import getpass
+    first = getpass.getpass("New admin password (not shown): ")
+    if getpass.getpass("Repeat it: ") != first:
+        raise SystemExit("ERROR: the two passwords did not match.")
+    return first
+
+
+def create(email, role, password_env=None, label=None, password=None):
     a = _app()
-    password = os.environ.get(password_env, "")
+    if password is None:
+        password = os.environ.get(password_env, "") if password_env else _prompt_password()
     problem = a["password_policy_error"](password)
     if problem:
-        raise SystemExit(f"ERROR: {problem} (from {password_env})")
+        raise SystemExit(f"ERROR: {problem}" + (f" (from {password_env})" if password_env else ""))
     if role not in ROLES:
         raise SystemExit(f"ERROR: role must be one of {', '.join(ROLES)}")
     email = email.strip().lower()
@@ -113,7 +122,8 @@ def main(argv=None):
     c = sub.add_parser("create")
     c.add_argument("--email", required=True)
     c.add_argument("--role", default="super_admin", choices=ROLES)
-    c.add_argument("--password-env", required=True)
+    c.add_argument("--password-env", help="environment variable holding the password; "
+                   "omit it to be asked for the password without echo")
     c.add_argument("--label")
     sub.add_parser("list")
     r = sub.add_parser("reset-mfa")

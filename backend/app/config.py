@@ -508,10 +508,18 @@ STATIC_ADMIN_KEY_ALLOWED = (not IS_DEPLOYED_ENV) or ADMIN_API_KEY_BREAK_GLASS
 GEMINI_TIMEOUT_SECONDS = 30
 
 
+def _database_host(database_url):
+    from urllib.parse import urlparse
+    try:
+        return (urlparse(database_url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def deployed_environment_problems(app_env, database_url, admin_api_key, admin_api_key_previous,
                                   activation_secret, frontend_base_url, whatsapp_access_token,
                                   whatsapp_app_secret, paddle_checkout_secret, paddle_webhook_secret,
-                                  mfa_encryption_key=None):
+                                  mfa_encryption_key=None, paddle_environment=None):
     """Settings that must never reach staging/production. Pure function so the
     rules are unit-tested without restarting the process. Never echoes a
     secret's value -- only which setting is wrong."""
@@ -538,6 +546,19 @@ def deployed_environment_problems(app_env, database_url, admin_api_key, admin_ap
     if whatsapp_access_token and not whatsapp_app_secret:
         problems.append("WHATSAPP_ACCESS_TOKEN is set but WHATSAPP_APP_SECRET is not: every incoming WhatsApp "
                         "webhook would be rejected as unsigned.")
+    # Task 19: staging may never take live payments, production never sandbox ones.
+    expected_paddle = "sandbox" if app_env == "staging" else "production"
+    if paddle_environment is not None and paddle_environment != expected_paddle:
+        problems.append(f"APP_ENV={app_env} requires PADDLE_ENVIRONMENT={expected_paddle} "
+                        f"(got {paddle_environment!r}).")
+    # Task 19: on Railway, staging must reach its database over the private
+    # network (the ${{Postgres.DATABASE_URL}} reference), which is scoped to the
+    # staging environment and cannot reach another environment's database. A
+    # public proxy URL could be any environment's database, production included.
+    if app_env == "staging" and _database_host(database_url).endswith((".proxy.rlwy.net", ".rlwy.net")):
+        problems.append("APP_ENV=staging requires DATABASE_URL to be the private reference "
+                        "${{Postgres.DATABASE_URL}} of the staging PostgreSQL service, not a public "
+                        "Railway proxy address (which could point at any environment's database).")
     if mfa_encryption_key is not None and len(mfa_encryption_key) < MIN_DEPLOYED_SECRET_LENGTH:
         problems.append(f"APP_ENV={app_env} requires MFA_ENCRYPTION_KEY (at least {MIN_DEPLOYED_SECRET_LENGTH} "
                         "random characters): it encrypts platform admins' authenticator secrets.")
@@ -662,7 +683,7 @@ def validate_config():
     problems.extend(deployed_environment_problems(
         APP_ENV, DATABASE_URL, ADMIN_API_KEY, ADMIN_API_KEY_PREVIOUS, ACTIVATION_TOKEN_SECRET, FRONTEND_BASE_URL,
         WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, PADDLE_CHECKOUT_TOKEN_SECRET, PADDLE_WEBHOOK_SECRET,
-        MFA_ENCRYPTION_KEY))
+        MFA_ENCRYPTION_KEY, PADDLE_ENVIRONMENT))
     if IS_DEPLOYED_ENV and ADMIN_API_KEY_BREAK_GLASS:
         print("WARNING: ADMIN_API_KEY_BREAK_GLASS is on: the shared static admin key grants super-admin access "
               "without MFA. Use only for an emergency, then remove it. Every use is audit-recorded.")

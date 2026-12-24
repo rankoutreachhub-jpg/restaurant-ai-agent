@@ -35,6 +35,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=appuser:appuser backend/app ./app
 COPY --chown=appuser:appuser backend/alembic ./alembic
 COPY --chown=appuser:appuser backend/alembic.ini ./alembic.ini
+# Operator tools (Task 19): ops/platform_admin.py creates the first MFA
+# super admin from a shell in the running container (railway ssh), where
+# the private-network DATABASE_URL is reachable. No secrets in ops/.
+COPY --chown=appuser:appuser backend/ops ./ops
 
 # app/config.py resolves the SQLite file and the rotating log
 # directory relative to this WORKDIR at runtime (backend/restaurant.db

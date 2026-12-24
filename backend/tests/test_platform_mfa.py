@@ -401,3 +401,21 @@ def _password_only_with(c, email, password):
     r = login(c, email, password, complete_mfa_step=False)
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def test_operator_tool_can_ask_for_the_password_without_echo(monkeypatch):
+    import getpass
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("platform_admin_cli", BACKEND / "ops" / "platform_admin.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    answers = iter(["prompted passphrase 123", "prompted passphrase 123"])
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": next(answers))
+    email = unique_email("cli-prompt")
+    assert cli.create(email, "super_admin")["platform_role"] == "super_admin"
+    with _client() as c:
+        assert _password_only_with(c, email, "prompted passphrase 123")["mfa"] == "enroll"
+    mismatched = iter(["first passphrase 1234", "second passphrase 123"])
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": next(mismatched))
+    with pytest.raises(SystemExit, match="did not match"):
+        cli.create(unique_email("cli-mismatch"), "super_admin")

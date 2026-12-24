@@ -283,8 +283,12 @@ def validate_configuration():
     app_env = _env("APP_ENV").lower()
     row("APP_ENV", None if app_env == "staging" else "must be 'staging' on the staging backend", secret=False)
     url = _env("DATABASE_URL")
-    row("DATABASE_URL", None if url.startswith(("postgresql://", "postgres://", "postgresql+psycopg2://"))
-        else "must be the staging PostgreSQL URL")
+    db_problem = None
+    if not url.startswith(("postgresql://", "postgres://", "postgresql+psycopg2://")):
+        db_problem = "must be ${{Postgres.DATABASE_URL}} (the staging PostgreSQL service reference)"
+    elif config._database_host(url).endswith(".rlwy.net"):
+        db_problem = "a public Railway proxy address: use the private ${{Postgres.DATABASE_URL}} reference"
+    row("DATABASE_URL", db_problem)
     for name in ("ADMIN_API_KEY", "ACTIVATION_TOKEN_SECRET", "MFA_ENCRYPTION_KEY"):
         row(name, None if len(_env(name)) >= config.MIN_DEPLOYED_SECRET_LENGTH
             else f"needs {config.MIN_DEPLOYED_SECRET_LENGTH}+ random characters")
@@ -294,8 +298,9 @@ def validate_configuration():
         else "should be https://staging.jantarai.com", secret=False)
     row("ALLOWED_ORIGINS", None if "https://staging.jantarai.com" in _env("ALLOWED_ORIGINS")
         else "should include https://staging.jantarai.com", secret=False)
-    row("FORWARDED_ALLOW_IPS", None if _env("FORWARDED_ALLOW_IPS") else "set to the proxy's addresses",
-        secret=False)
+    # Railway publishes no stable proxy addresses: leave both unset there (.env.example).
+    row("FORWARDED_ALLOW_IPS", "never '*'" if _env("FORWARDED_ALLOW_IPS") == "*" else None, secret=False)
+    row("TRUSTED_PROXY_CIDRS", None, secret=False)
     row("GEMINI_API_KEY", None if _env("GEMINI_API_KEY").startswith("AIza") else "a Google AI Studio key (AIza...)")
     row("GEMINI_MODEL_NAME", None, secret=False)
     row("RESEND_API_KEY", None if _env("RESEND_API_KEY").startswith("re_") else "a Resend API key (re_...)")

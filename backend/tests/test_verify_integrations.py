@@ -148,6 +148,18 @@ def test_config_only_lists_names_never_secret_values_and_makes_no_calls(clean_en
     assert rows["SENTRY_ENVIRONMENT"]["problem"] is None
 
 
+def test_config_only_follows_the_railway_proxy_and_database_rules(clean_env):
+    clean_env.setenv("APP_ENV", "staging")
+    clean_env.setenv("DATABASE_URL", "postgresql://u:secretpw@shuttle.proxy.rlwy.net:4123/railway")
+    rows = {r["setting"]: r for r in vi.validate_configuration()}
+    assert rows["FORWARDED_ALLOW_IPS"]["problem"] is None             # unset is right on Railway
+    assert "private" in rows["DATABASE_URL"]["problem"] and "secretpw" not in str(rows)
+    clean_env.setenv("FORWARDED_ALLOW_IPS", "*")
+    clean_env.setenv("DATABASE_URL", "postgresql://u:pw@postgres.railway.internal:5432/railway")
+    rows = {r["setting"]: r for r in vi.validate_configuration()}
+    assert rows["FORWARDED_ALLOW_IPS"]["problem"] and rows["DATABASE_URL"]["problem"] is None
+
+
 def test_config_only_refuses_production(clean_env):
     clean_env.setenv("APP_ENV", "production")
     with pytest.raises(SystemExit, match="production"):

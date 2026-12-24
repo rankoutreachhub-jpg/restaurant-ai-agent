@@ -220,3 +220,55 @@ def test_unhandled_errors_never_leak_internals(monkeypatch, client):
     r = client.post("/chat", json={"message": "hi"})
     assert r.status_code == 500 and "hunter2" not in r.text and "db.internal" not in r.text
     assert json.loads(r.text) == {"detail": "Sorry, something went wrong on our end. Please try again shortly."}
+
+
+# --- Task 19: staging can't use live Paddle or another environment's database ---------
+
+@pytest.mark.parametrize("app_env, paddle_environment, ok", [
+    ("staging", "sandbox", True), ("staging", "production", False),
+    ("production", "production", True), ("production", "sandbox", False),
+])
+def test_app_env_and_paddle_environment_must_match(app_env, paddle_environment, ok):
+    front = "https://staging.jantarai.com" if app_env == "staging" else "https://jantarai.com"
+    problems = config.deployed_environment_problems(**{**GOOD, "app_env": app_env, "frontend_base_url": front,
+                                                       "paddle_environment": paddle_environment})
+    assert (problems == []) is ok
+    if not ok:
+        assert "PADDLE_ENVIRONMENT" in " ".join(problems)
+
+
+@pytest.mark.parametrize("url, ok", [
+    ("postgresql://postgres:pw@postgres.railway.internal:5432/railway", True),   # private reference
+    ("postgresql://postgres:pw@shuttle.proxy.rlwy.net:41234/railway", False),     # public proxy
+    ("postgresql://postgres:pw@PROXY.RLWY.NET:5432/railway", False),
+])
+def test_staging_refuses_a_public_railway_database_address(url, ok):
+    problems = config.deployed_environment_problems(**{**GOOD, "app_env": "staging", "database_url": url,
+                                                       "frontend_base_url": "https://staging.jantarai.com",
+                                                       "paddle_environment": "sandbox"})
+    assert (problems == []) is ok
+    assert "pw" not in " ".join(problems)                         # never echoes the password
+
+
+STAGING_SAFE = dict(APP_ENV="staging", ADMIN_API_KEY="p" * 40,
+                    DATABASE_URL="postgresql://jantar:pw@postgres.railway.internal:5432/railway",
+                    ACTIVATION_TOKEN_SECRET="s" * 40, FRONTEND_BASE_URL="https://staging.jantarai.com",
+                    ALLOWED_ORIGINS="https://staging.jantarai.com", MFA_ENCRYPTION_KEY="m" * 40,
+                    PADDLE_ENVIRONMENT="sandbox", PADDLE_PRICE_ID_STARTER="pri_" + "a" * 26,
+                    PADDLE_PRICE_ID_GROWTH="pri_" + "b" * 26, PADDLE_PRICE_ID_PRO="pri_" + "c" * 26)
+
+
+def test_a_complete_staging_configuration_starts(tmp_path):
+    result = _start(tmp_path, **STAGING_SAFE)
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    assert "RESULT 404 404" in result.stdout                      # docs off on staging too
+
+
+@pytest.mark.parametrize("override, fragment", [
+    ({"PADDLE_ENVIRONMENT": "production", "PADDLE_PRICE_ID_STARTER": "", "PADDLE_PRICE_ID_GROWTH": "",
+      "PADDLE_PRICE_ID_PRO": ""}, "PADDLE_ENVIRONMENT"),           # forgot sandbox: live Paddle refused
+    ({"DATABASE_URL": "postgresql://jantar:pw@shuttle.proxy.rlwy.net:41234/railway"}, "private reference"),
+])
+def test_staging_server_refuses_to_start_on_live_paddle_or_a_public_database(tmp_path, override, fragment):
+    result = _start(tmp_path, **{**STAGING_SAFE, **override})
+    assert result.returncode == 1 and fragment in result.stdout
