@@ -200,7 +200,10 @@ def mfa_code_for(email):
     finally:
         db.close()
     now = mfa.current_step()
-    for step in range(now - mfa.WINDOW_STEPS, now + mfa.WINDOW_STEPS + 1):
+    # The current step first, then the next: both stay accepted even if a
+    # 30-second boundary passes before the server checks the code (the
+    # previous step would not -- CI run #118).
+    for step in range(now, now + mfa.WINDOW_STEPS + 1):
         if step > last:
             return {"code": mfa.totp_at(state["secret"], step)}
     return {"recovery_code": state["recovery_codes"].pop()}
