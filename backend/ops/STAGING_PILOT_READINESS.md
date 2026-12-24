@@ -68,33 +68,92 @@ owner (or an operator they authorise).
 
 ## 2. Real integration tests against staging
 
-With the staging environment variables loaded (never production; the tool
-refuses `APP_ENV=production`):
+### 2a. How to enter secrets safely
+* Type or paste each secret **only** into the hosting dashboard's variable
+  editor: Railway (staging service, Variables tab) for the backend, Vercel
+  (Project Settings, Environment Variables, scoped to the staging/preview
+  environment only) for the frontend. Never into chat, email, tickets, a
+  commit, a `.env` file in the repository, or a shell command line.
+* Use **staging / sandbox / test** credentials only. Never copy a value from
+  the production service. Paddle: use the separate sandbox account
+  (sandbox-vendors.paddle.com); its keys start with `pdl_sdbx_` / `test_`.
+* Generate the random ones locally and paste them straight in:
+  `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+* After saving, check the variable list shows the **names** you expect; do
+  not reveal values on screen while sharing it.
+* The checker-only values (`PADDLE_SANDBOX_API_KEY`,
+  `INTEGRATION_TEST_*`) are needed only where the checker runs (e.g.
+  `railway run` against the staging service); the app never reads them.
 
-```
-python ops/verify_integrations.py            # all six
-python ops/verify_integrations.py --only gemini,sentry
-python ops/verify_integrations.py --send-whatsapp   # also one WhatsApp test message
-```
+### 2b. Owner checklist
 
-The tool makes one small real call per service with synthetic data, and
-prints a status per integration. It never prints credentials or recipient
-addresses, and it only reports PASSED for something a real service
-accepted.
+Staging backend (`api-staging.jantarai.com`, Railway staging service):
 
-| Integration | What the tool does | What the owner must provide |
-|---|---|---|
-| Gemini | One synthetic prompt | `GEMINI_API_KEY` (staging key) |
-| Resend | Sends one email to Resend's test inbox `delivered@resend.dev` (or `INTEGRATION_TEST_EMAIL_TO`, an inbox you own) | `RESEND_API_KEY`, `EMAIL_FROM` on a domain verified in Resend |
-| WhatsApp | Read-only lookup of the sender number; with `--send-whatsapp`, one message to your own test phone | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `INTEGRATION_TEST_WHATSAPP_TO` (your test phone, registered as a Meta test recipient) |
-| Paddle (sandbox) | Confirms each configured price exists and is active in the **sandbox** (read-only; no checkout or charge). Refuses anything not sandbox | `PADDLE_ENVIRONMENT=sandbox`, `PADDLE_SANDBOX_API_KEY` (`pdl_sdbx_…`), `PADDLE_WEBHOOK_SECRET`, the sandbox price ids |
-| Turnstile | One siteverify call with a dummy token (proves the secret is valid). Cloudflare's dummy test keys are rejected as proof | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` for the staging hostname |
-| Sentry | Sends one synthetic event | `SENTRY_DSN` for a staging project, `SENTRY_ENVIRONMENT=staging` |
+| Setting | Value / where to get it |
+|---|---|
+| `APP_ENV` | `staging` |
+| `DATABASE_URL` | the staging PostgreSQL URL (never production) |
+| `ADMIN_API_KEY`, `ACTIVATION_TOKEN_SECRET`, `MFA_ENCRYPTION_KEY`, `PADDLE_CHECKOUT_TOKEN_SECRET` | each a new random 32+ character value (command above) |
+| `ADMIN_API_KEY_BREAK_GLASS` | leave unset |
+| `FRONTEND_BASE_URL` | `https://staging.jantarai.com` |
+| `ALLOWED_ORIGINS` | `https://staging.jantarai.com` |
+| `FORWARDED_ALLOW_IPS` | the Railway proxy addresses (see `.env.example`) |
+| `GEMINI_API_KEY` | Google AI Studio, API keys, a key used only for staging (`AIza…`) |
+| `RESEND_API_KEY` | Resend, API Keys, a new key with "sending access" (`re_…`) |
+| `EMAIL_FROM` | e.g. `Jantar AI <noreply@staging.jantarai.com>`; the domain must show *Verified* in Resend, Domains |
+| `WHATSAPP_ACCESS_TOKEN` | Meta Business, System users, token with `whatsapp_business_messaging` for the app |
+| `WHATSAPP_APP_SECRET` | Meta app dashboard, App settings, Basic, App secret |
+| `WHATSAPP_VERIFY_TOKEN` | any random string; the same value goes into Meta's webhook settings |
+| `PADDLE_ENVIRONMENT` | `sandbox` |
+| `PADDLE_PRICE_ID_STARTER`, `_GROWTH`, `_PRO` | the three monthly **sandbox** price ids (`pri_…`), Catalog, Products |
+| `PADDLE_WEBHOOK_SECRET` | Paddle sandbox, Developer tools, Notifications, the destination's secret key |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare, Turnstile, a widget for `staging.jantarai.com` (not the dummy test keys) |
+| `SENTRY_DSN` | Sentry, a project for staging, Client Keys (DSN) |
+| `SENTRY_ENVIRONMENT` | `staging` (the app defaults to `production`) |
 
-Two things the tool cannot test from a shell, which need a deployed staging
-site (owner approval required): a Paddle sandbox checkout delivering a
-signed webhook to staging, and an inbound WhatsApp message delivered to the
-staging webhook URL.
+Staging frontend (`staging.jantarai.com`, Vercel, staging scope only):
+`PADDLE_ENVIRONMENT=sandbox`, `PADDLE_CLIENT_TOKEN` (sandbox client-side
+token, starts `test_`), and the same three sandbox `PADDLE_PRICE_ID_*`.
+
+Checker only (where you run `ops/verify_integrations.py`):
+`PADDLE_SANDBOX_API_KEY` (sandbox API key with *prices: read*, starts
+`pdl_sdbx_`), `INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID` (the Meta **test**
+number's phone number id), `INTEGRATION_TEST_WHATSAPP_TO` (your own phone,
+added as a test recipient in Meta), optional `INTEGRATION_TEST_EMAIL_TO`
+(an inbox you own; otherwise Resend's test inbox `delivered@resend.dev`).
+
+External dashboard settings (needed for end-to-end, after an approved
+staging deploy): Meta webhook callback
+`https://api-staging.jantarai.com/webhooks/whatsapp` with the verify token
+and the `messages` field subscribed; Paddle sandbox notification destination
+`https://api-staging.jantarai.com/webhooks/paddle`; the test WhatsApp number
+registered to a synthetic test restaurant in the platform dashboard.
+
+### 2c. Running the checks
+1. `python ops/verify_integrations.py --config-only` makes no network call.
+   It lists every setting as set / MISSING (never a secret value) and
+   applies the app's own rules (e.g. live Paddle price ids are refused).
+2. When everything is set, tell Claude the credentials are ready; then
+   `python ops/verify_integrations.py` (and `--send-whatsapp` for one
+   message to your own test phone).
+
+The checker makes one small real call per service with synthetic data and
+reports a status per integration. It refuses `APP_ENV=production`, never
+prints credentials or recipient addresses, and reports PASSED only for
+something a real service accepted:
+
+| Integration | What the real check does |
+|---|---|
+| Gemini | One synthetic prompt |
+| Resend | One email to Resend's test inbox (or your own) |
+| WhatsApp | Read-only lookup of the test number, signed with `appsecret_proof` (so the app secret is checked too); with `--send-whatsapp`, one message to your own phone |
+| Paddle (sandbox) | Each configured price exists and is active in the **sandbox**. Read-only: no checkout, transaction or charge. Refuses anything not sandbox |
+| Turnstile | One siteverify with a dummy token: proves the secret is valid. Cloudflare's dummy keys are refused as proof |
+| Sentry | One synthetic event, tagged with `SENTRY_ENVIRONMENT` (refuses `production`) |
+
+Not testable from a shell (needs the approved staging deploy): a Paddle
+sandbox checkout delivering a signed webhook to staging, and an inbound
+WhatsApp message reaching the staging webhook.
 
 ## 3. Staging configuration checklist
 * `APP_ENV=staging`; PostgreSQL `DATABASE_URL`; `alembic upgrade head` succeeds.

@@ -35,6 +35,7 @@ Safety:
     names, HTTP status codes and service error codes.
 
 Usage (on a machine that has the STAGING environment variables):
+  python ops/verify_integrations.py --config-only          # no network calls
   python ops/verify_integrations.py [--only gemini,resend,...] [--send-whatsapp] [--json]
 Exit code 0 only when every selected integration passed.
 """
@@ -130,25 +131,33 @@ def check_resend():
 
 
 def check_whatsapp(send_message=False):
-    required = ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID"]
-    action = ("Set WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID (Meta test number) in staging. For a "
-              "message test also set INTEGRATION_TEST_WHATSAPP_TO = your own test phone (registered as a test "
-              "recipient in Meta) and run with --send-whatsapp.")
+    required = ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN",
+                "INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID"]
+    action = ("Set WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN in the staging backend, "
+              "and INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID (the Meta TEST number's phone_number_id) where you "
+              "run this checker. For a message test also set INTEGRATION_TEST_WHATSAPP_TO = your own phone, "
+              "added as a test recipient in Meta, and run with --send-whatsapp.")
     if _missing(required):
         return _not_configured_or_blocked("WhatsApp", required, action)
+    import hashlib
+    import hmac
     from app.config import WHATSAPP_API_VERSION
-    phone_id = _env("WHATSAPP_PHONE_NUMBER_ID")
-    headers = {"Authorization": f"Bearer {_env('WHATSAPP_ACCESS_TOKEN')}"}
+    phone_id = _env("INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID")
+    token = _env("WHATSAPP_ACCESS_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"}
+    # appsecret_proof makes Meta check WHATSAPP_APP_SECRET too: a wrong secret is refused.
+    proof = hmac.new(_env("WHATSAPP_APP_SECRET").encode(), token.encode(), hashlib.sha256).hexdigest()
     try:
         r = httpx.get(f"{GRAPH_API}/{WHATSAPP_API_VERSION}/{phone_id}", headers=headers,
-                      params={"fields": "verified_name,quality_rating"}, timeout=TIMEOUT)
+                      params={"fields": "verified_name,quality_rating", "appsecret_proof": proof}, timeout=TIMEOUT)
     except httpx.HTTPError as error:
         return _result("WhatsApp", FAILED, f"Graph API unreachable ({type(error).__name__}).")
     if r.status_code != 200:
-        return _result("WhatsApp", FAILED, f"Graph API refused the sender lookup (HTTP {r.status_code}).", action)
+        return _result("WhatsApp", FAILED, f"Graph API refused the sender lookup (HTTP {r.status_code}); the "
+                       "access token, app secret or phone number id is wrong.", action)
     if not send_message:
-        return _result("WhatsApp", BLOCKED, "Credentials verified by a read-only sender lookup; no message was "
-                       "sent, so delivery is untested.", action)
+        return _result("WhatsApp", BLOCKED, "Access token, app secret and number verified by a read-only lookup; "
+                       "no message was sent, so delivery is untested.", action)
     recipient = _env("INTEGRATION_TEST_WHATSAPP_TO")
     if not recipient:
         return _result("WhatsApp", BLOCKED, "Sender verified; INTEGRATION_TEST_WHATSAPP_TO is not set.", action)
@@ -161,10 +170,11 @@ def check_whatsapp(send_message=False):
 
 
 def check_paddle():
-    required = ["PADDLE_SANDBOX_API_KEY", "PADDLE_WEBHOOK_SECRET"]
-    action = ("In the Paddle SANDBOX dashboard create an API key (read access to prices) and a notification "
-              "destination; set PADDLE_ENVIRONMENT=sandbox, PADDLE_SANDBOX_API_KEY, PADDLE_WEBHOOK_SECRET and the "
-              "sandbox price ids in staging.")
+    required = ["PADDLE_SANDBOX_API_KEY", "PADDLE_WEBHOOK_SECRET", "PADDLE_CHECKOUT_TOKEN_SECRET"]
+    action = ("In the Paddle SANDBOX dashboard create a server API key (prices: read) and a notification "
+              "destination for the staging webhook URL. Staging backend: PADDLE_ENVIRONMENT=sandbox, "
+              "PADDLE_WEBHOOK_SECRET, PADDLE_CHECKOUT_TOKEN_SECRET and PADDLE_PRICE_ID_STARTER/_GROWTH/_PRO "
+              "(sandbox prices). Checker only: PADDLE_SANDBOX_API_KEY.")
     if _env("PADDLE_ENVIRONMENT").lower() != "sandbox":
         if not any(_env(n) for n in required):
             return _result("Paddle (sandbox)", NOT_CONFIGURED, "PADDLE_ENVIRONMENT is not sandbox and no sandbox "
@@ -223,6 +233,10 @@ def check_sentry():
     action = "Create a Sentry project for staging and set SENTRY_DSN (and SENTRY_ENVIRONMENT=staging) in staging."
     if _missing(required):
         return _not_configured_or_blocked("Sentry", required, action)
+    environment = _env("SENTRY_ENVIRONMENT") or "production"      # the app's own default
+    if environment == "production":
+        return _result("Sentry", BLOCKED, "SENTRY_ENVIRONMENT is unset or 'production', so staging errors would "
+                       "be filed as production. Set SENTRY_ENVIRONMENT=staging.", action)
     dsn = urlparse(_env("SENTRY_DSN"))
     project = dsn.path.strip("/").split("/")[-1]
     if not (dsn.scheme in ("https", "http") and dsn.username and dsn.hostname and project):
@@ -230,7 +244,7 @@ def check_sentry():
     event_id = uuid.uuid4().hex
     now = datetime.now(timezone.utc).isoformat()
     event = {"event_id": event_id, "timestamp": now, "level": "info", "platform": "python",
-             "environment": _env("SENTRY_ENVIRONMENT") or "staging",
+             "environment": environment,
              "message": {"formatted": "Jantar AI staging integration check (synthetic)"}}
     envelope = "\n".join([json.dumps({"event_id": event_id, "sent_at": now}),
                           json.dumps({"type": "event"}), json.dumps(event)])
@@ -245,6 +259,78 @@ def check_sentry():
     if r.status_code != 200:
         return _result("Sentry", FAILED, f"Sentry refused the event (HTTP {r.status_code}).", action)
     return _result("Sentry", REAL, "Sentry accepted a synthetic event (look for 'staging integration check').")
+
+
+def _status_of(name):
+    return "set" if _env(name) else "MISSING"
+
+
+def validate_configuration():
+    """Non-secret checks only, with no network call: which settings are
+    present (never their values) and whether the app's own deployment rules
+    accept them. Returns a list of {"setting", "state", "problem"}."""
+    from app import config
+    rows = []
+
+    def row(name, problem=None, secret=True):
+        state = _status_of(name)
+        if state == "MISSING" and problem is None:
+            state = "not set"                  # optional, or the app's default applies
+        if not secret and _env(name):
+            state = f"set ({_env(name)})"
+        rows.append({"setting": name, "state": state, "problem": problem})
+
+    app_env = _env("APP_ENV").lower()
+    row("APP_ENV", None if app_env == "staging" else "must be 'staging' on the staging backend", secret=False)
+    url = _env("DATABASE_URL")
+    row("DATABASE_URL", None if url.startswith(("postgresql://", "postgres://", "postgresql+psycopg2://"))
+        else "must be the staging PostgreSQL URL")
+    for name in ("ADMIN_API_KEY", "ACTIVATION_TOKEN_SECRET", "MFA_ENCRYPTION_KEY"):
+        row(name, None if len(_env(name)) >= config.MIN_DEPLOYED_SECRET_LENGTH
+            else f"needs {config.MIN_DEPLOYED_SECRET_LENGTH}+ random characters")
+    row("ADMIN_API_KEY_BREAK_GLASS", "must be unset" if _env("ADMIN_API_KEY_BREAK_GLASS") else None, secret=False)
+    front = _env("FRONTEND_BASE_URL")
+    row("FRONTEND_BASE_URL", None if front == "https://staging.jantarai.com"
+        else "should be https://staging.jantarai.com", secret=False)
+    row("ALLOWED_ORIGINS", None if "https://staging.jantarai.com" in _env("ALLOWED_ORIGINS")
+        else "should include https://staging.jantarai.com", secret=False)
+    row("FORWARDED_ALLOW_IPS", None if _env("FORWARDED_ALLOW_IPS") else "set to the proxy's addresses",
+        secret=False)
+    row("GEMINI_API_KEY", None if _env("GEMINI_API_KEY").startswith("AIza") else "a Google AI Studio key (AIza...)")
+    row("GEMINI_MODEL_NAME", None, secret=False)
+    row("RESEND_API_KEY", None if _env("RESEND_API_KEY").startswith("re_") else "a Resend API key (re_...)")
+    row("EMAIL_FROM", None if "@" in _env("EMAIL_FROM") else "an address on a domain verified in Resend",
+        secret=False)
+    row("WHATSAPP_ACCESS_TOKEN", None if _env("WHATSAPP_ACCESS_TOKEN") else "Meta system-user token")
+    row("WHATSAPP_APP_SECRET", None if _env("WHATSAPP_APP_SECRET") else "Meta app secret (signs webhooks)")
+    row("WHATSAPP_VERIFY_TOKEN", None if _env("WHATSAPP_VERIFY_TOKEN") else "any random string; enter the same "
+        "value in Meta's webhook settings")
+    row("WHATSAPP_API_VERSION", None, secret=False)
+    pe = _env("PADDLE_ENVIRONMENT").lower()
+    row("PADDLE_ENVIRONMENT", None if pe == "sandbox" else "must be 'sandbox' on staging", secret=False)
+    problems = config.resolve_paddle_price_ids(pe or "production", os.environ)[1] if pe == "sandbox" else []
+    for plan in ("STARTER", "GROWTH", "PRO"):
+        name = f"PADDLE_PRICE_ID_{plan}"
+        mine = [p for p in problems if name in p or "must all be different" in p]
+        row(name, "; ".join(mine) or (None if _env(name) else "sandbox price id (pri_...)"), secret=False)
+    row("PADDLE_WEBHOOK_SECRET", None if _env("PADDLE_WEBHOOK_SECRET") else "sandbox notification secret")
+    row("PADDLE_CHECKOUT_TOKEN_SECRET", None if len(_env("PADDLE_CHECKOUT_TOKEN_SECRET")) >= 32
+        else "32+ random characters")
+    sk = _env("PADDLE_SANDBOX_API_KEY")
+    row("PADDLE_SANDBOX_API_KEY", None if sk.startswith("pdl_sdbx_") else "checker only: sandbox API key "
+        "(pdl_sdbx_...)")
+    ts = _env("TURNSTILE_SECRET_KEY")
+    row("TURNSTILE_SITE_KEY", None if _env("TURNSTILE_SITE_KEY") else "Turnstile widget for the staging hostname",
+        secret=False)
+    row("TURNSTILE_SECRET_KEY", "Cloudflare dummy test secret" if ts in TURNSTILE_TEST_SECRETS
+        else None if ts else "Turnstile widget secret")
+    row("SENTRY_DSN", None if _env("SENTRY_DSN").startswith("https://") else "staging project DSN")
+    row("SENTRY_ENVIRONMENT", None if _env("SENTRY_ENVIRONMENT") == "staging" else "must be 'staging'",
+        secret=False)
+    for name in ("INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID", "INTEGRATION_TEST_WHATSAPP_TO",
+                 "INTEGRATION_TEST_EMAIL_TO"):
+        row(name, None, secret=True)          # optional / checker-only; values never printed
+    return rows
 
 
 CHECKS = {"gemini": check_gemini, "resend": check_resend, "whatsapp": check_whatsapp, "paddle": check_paddle,
@@ -271,7 +357,19 @@ def main(argv=None):
     parser.add_argument("--send-whatsapp", action="store_true",
                         help="Also send one test WhatsApp message to INTEGRATION_TEST_WHATSAPP_TO.")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--config-only", action="store_true",
+                        help="Validate settings (presence and format) without contacting any service.")
     args = parser.parse_args(argv)
+    if args.config_only:
+        if _env("APP_ENV").lower() == "production":
+            raise SystemExit("Refused: APP_ENV=production. Run this against STAGING only.")
+        rows = validate_configuration()
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for r in rows:
+                print(f"{r['setting']:<44} {r['state']:<12} {r['problem'] or 'ok'}")
+        return 0 if not any(r["problem"] for r in rows) else 2
     only = {s.strip() for s in args.only.split(",")} if args.only else None
     if only and only - set(CHECKS):
         parser.error(f"unknown integration(s): {', '.join(sorted(only - set(CHECKS)))}")

@@ -18,7 +18,11 @@ SPEC = importlib.util.spec_from_file_location(
 vi = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(vi)
 
-ALL_VARS = ["GEMINI_API_KEY", "RESEND_API_KEY", "EMAIL_FROM", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID",
+ALL_VARS = ["GEMINI_API_KEY", "RESEND_API_KEY", "EMAIL_FROM", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET",
+            "WHATSAPP_VERIFY_TOKEN", "INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID", "PADDLE_CHECKOUT_TOKEN_SECRET",
+            "SENTRY_ENVIRONMENT", "DATABASE_URL", "ADMIN_API_KEY", "ACTIVATION_TOKEN_SECRET", "MFA_ENCRYPTION_KEY",
+            "ADMIN_API_KEY_BREAK_GLASS", "FRONTEND_BASE_URL", "ALLOWED_ORIGINS", "FORWARDED_ALLOW_IPS",
+            "PADDLE_PRICE_ID_STARTER", "PADDLE_PRICE_ID_GROWTH", "PADDLE_PRICE_ID_PRO",
             "PADDLE_ENVIRONMENT", "PADDLE_SANDBOX_API_KEY", "PADDLE_WEBHOOK_SECRET", "TURNSTILE_SITE_KEY",
             "TURNSTILE_SECRET_KEY", "SENTRY_DSN", "INTEGRATION_TEST_EMAIL_TO", "INTEGRATION_TEST_WHATSAPP_TO",
             "APP_ENV"]
@@ -63,6 +67,7 @@ def test_paddle_never_touches_live(clean_env, monkeypatch):
     clean_env.setenv("PADDLE_ENVIRONMENT", "production")
     clean_env.setenv("PADDLE_SANDBOX_API_KEY", "pdl_sdbx_apikey_fake")
     clean_env.setenv("PADDLE_WEBHOOK_SECRET", "pdl_ntfset_fake")
+    clean_env.setenv("PADDLE_CHECKOUT_TOKEN_SECRET", "c" * 40)
     assert vi.check_paddle()["status"] == vi.BLOCKED
     clean_env.setenv("PADDLE_ENVIRONMENT", "sandbox")
     clean_env.setenv("PADDLE_SANDBOX_API_KEY", "pdl_live_apikey_fake")
@@ -90,12 +95,63 @@ def test_turnstile_decision_rule_mocked(clean_env, monkeypatch, codes, expected)
 
 def test_whatsapp_without_send_flag_never_sends_and_is_not_a_pass(clean_env, monkeypatch):
     clean_env.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret-token")
-    clean_env.setenv("WHATSAPP_PHONE_NUMBER_ID", "123")
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Response(200, {"verified_name": "Test"}))
+    clean_env.setenv("WHATSAPP_APP_SECRET", "app-secret-value")
+    clean_env.setenv("WHATSAPP_VERIFY_TOKEN", "verify-token-value")
+    clean_env.setenv("INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID", "123")
+    seen = {}
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: seen.update(k) or _Response(200, {"verified_name": "Test"}))
     monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("must not send a message"))
     result = vi.check_whatsapp(send_message=False)
     assert result["status"] == vi.BLOCKED and "EAAG" not in str(result)
     assert vi.check_whatsapp(send_message=True)["status"] == vi.BLOCKED      # no owner test number
+    import hashlib
+    import hmac
+    assert seen["params"]["appsecret_proof"] == hmac.new(b"app-secret-value", b"EAAG-secret-token",
+                                                         hashlib.sha256).hexdigest()   # app secret checked too
+
+
+def test_whatsapp_needs_the_webhook_secrets_the_app_requires(clean_env):
+    clean_env.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret-token")
+    clean_env.setenv("INTEGRATION_TEST_WHATSAPP_PHONE_NUMBER_ID", "123")
+    result = vi.check_whatsapp()
+    assert result["status"] == vi.BLOCKED
+    assert "WHATSAPP_APP_SECRET" in result["detail"] and "WHATSAPP_VERIFY_TOKEN" in result["detail"]
+
+
+def test_sentry_refuses_to_file_staging_events_as_production(clean_env, monkeypatch):
+    clean_env.setenv("SENTRY_DSN", "https://publickey@o1.ingest.sentry.io/42")
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("must not send"))
+    assert vi.check_sentry()["status"] == vi.BLOCKED
+    clean_env.setenv("SENTRY_ENVIRONMENT", "staging")
+    sent = {}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: sent.update(url=url, **k) or _Response(200))
+    result = vi.check_sentry()                                   # MOCKED: decision rule only
+    assert result["status"] == vi.REAL and sent["url"] == "https://o1.ingest.sentry.io/api/42/envelope/"
+    assert b'"environment": "staging"' in sent["content"] and "publickey" not in str(result)
+
+
+def test_config_only_lists_names_never_secret_values_and_makes_no_calls(clean_env, monkeypatch, capsys):
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: pytest.fail("no network in --config-only"))
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("no network in --config-only"))
+    clean_env.setenv("APP_ENV", "staging")
+    clean_env.setenv("GEMINI_API_KEY", "AIzaSECRETVALUE")
+    clean_env.setenv("PADDLE_ENVIRONMENT", "sandbox")
+    clean_env.setenv("PADDLE_PRICE_ID_STARTER", "pri_01m2gvtqa1h6ecyq45nt61wkk8")      # a LIVE id
+    clean_env.setenv("SENTRY_ENVIRONMENT", "staging")
+    assert vi.main(["--config-only"]) == 2
+    out = capsys.readouterr().out
+    assert "AIzaSECRETVALUE" not in out
+    rows = {r["setting"]: r for r in vi.validate_configuration()}
+    assert rows["GEMINI_API_KEY"]["state"] == "set" and rows["GEMINI_API_KEY"]["problem"] is None
+    assert "LIVE" in rows["PADDLE_PRICE_ID_STARTER"]["problem"]
+    assert rows["MFA_ENCRYPTION_KEY"]["problem"] and rows["APP_ENV"]["problem"] is None
+    assert rows["SENTRY_ENVIRONMENT"]["problem"] is None
+
+
+def test_config_only_refuses_production(clean_env):
+    clean_env.setenv("APP_ENV", "production")
+    with pytest.raises(SystemExit, match="production"):
+        vi.main(["--config-only"])
 
 
 def test_resend_defaults_to_resends_test_inbox(clean_env, monkeypatch):
@@ -111,6 +167,7 @@ def test_resend_defaults_to_resends_test_inbox(clean_env, monkeypatch):
 
 def test_sentry_bad_dsn_fails_without_printing_it(clean_env):
     clean_env.setenv("SENTRY_DSN", "not-a-dsn-secretish")
+    clean_env.setenv("SENTRY_ENVIRONMENT", "staging")
     result = vi.check_sentry()
     assert result["status"] == vi.FAILED and "secretish" not in str(result)
 
